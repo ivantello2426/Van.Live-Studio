@@ -266,6 +266,7 @@ impl Broadcaster {
             .name(name)
             .spawn(move || {
                 // El envío en directo no debe quedarse detrás de trabajo de fondo.
+                #[cfg(target_os = "macos")]
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
                 worker.run()
             });

@@ -45,7 +45,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut bar = Source::new("Barra", SourceKind::Color { rgb: 0xFF0000 }, canvas);
     (bar.x, bar.y, bar.w, bar.h) = (0.0, 0.0, 200.0, 200.0);
     scene.sources.push(bar);
-    let text = SourceKind::Text { text: "Midulive selftest".into(), size: 96.0, rgb: 0xFFFFFF };
+    let text = SourceKind::Text { text: "Van.Live Studio selftest".into(), size: 96.0, rgb: 0xFFFFFF };
     scene.sources.push(Source::new("Texto", text, canvas));
     if args.iter().any(|a| a == "--demo-config") {
         // Genera un perfil de demostración en MIDULIVE_CONFIG_DIR (para capturas y pruebas de UI).
@@ -56,7 +56,7 @@ pub fn run(args: &[String]) -> i32 {
         scene.sources.push(Source::new("Fondo", SourceKind::Color { rgb: 0x141B3A }, canvas));
         let mut title = Source::new(
             "Título",
-            SourceKind::Text { text: "Midulive en directo".into(), size: 120.0, rgb: 0xFFFFFF },
+            SourceKind::Text { text: "Van.Live Studio en directo".into(), size: 120.0, rgb: 0xFFFFFF },
             canvas,
         );
         (title.x, title.y, title.w, title.h) = (120.0, 120.0, 1200.0, 160.0);

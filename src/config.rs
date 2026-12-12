@@ -29,6 +29,7 @@ pub enum Platform {
     YouTube,
     Twitch,
     Kick,
+    Facebook,
     Instagram,
     TikTok,
     X,
@@ -36,10 +37,11 @@ pub enum Platform {
 }
 
 impl Platform {
-    pub const ALL: [Platform; 7] = [
+    pub const ALL: [Platform; 8] = [
         Platform::YouTube,
         Platform::Twitch,
         Platform::Kick,
+        Platform::Facebook,
         Platform::Instagram,
         Platform::TikTok,
         Platform::X,
@@ -51,6 +53,7 @@ impl Platform {
             Platform::YouTube => "YouTube",
             Platform::Twitch => "Twitch",
             Platform::Kick => "Kick",
+            Platform::Facebook => "Facebook",
             Platform::Instagram => "Instagram",
             Platform::TikTok => "TikTok",
             Platform::X => "X",
@@ -64,6 +67,7 @@ impl Platform {
             Platform::YouTube => "rtmps://a.rtmps.youtube.com:443/live2",
             Platform::Twitch => "rtmps://live.twitch.tv:443/app",
             Platform::Kick => "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app",
+            Platform::Facebook => "rtmps://live-api-s.facebook.com:443/rtmp",
             Platform::Instagram => "rtmps://live-upload.instagram.com:443/rtmp",
             Platform::TikTok => "",
             Platform::X => "rtmps://va.pscp.tv:443/x",
@@ -82,6 +86,10 @@ impl Platform {
                 "Creator Dashboard → Settings → Stream",
             ),
             Platform::Kick => "Dashboard → Settings → Stream URL & Key",
+            Platform::Facebook => tr(
+                "Facebook Live Producer → Software de streaming → Clave de stream",
+                "Facebook Live Producer → Streaming software → Stream key",
+            ),
             Platform::Instagram => tr(
                 "Instagram web → Crear → Vídeo en directo → Clave de stream",
                 "Instagram web → Create → Live video → Stream key",
@@ -106,6 +114,7 @@ impl Platform {
             // Con sesión iniciada se usa `User::edit_stream_info_url`.
             Platform::Twitch => Some("https://dashboard.twitch.tv/stream-manager"),
             Platform::Kick => Some("https://dashboard.kick.com/stream"),
+            Platform::Facebook => Some("https://www.facebook.com/live/producer"),
             // Sin enlace directo a Live Producer: Crear → Vídeo en directo.
             Platform::Instagram => Some("https://www.instagram.com/"),
             Platform::TikTok => Some("https://livecenter.tiktok.com/producer"),
@@ -120,6 +129,7 @@ impl Platform {
             Platform::YouTube => 51_000,
             Platform::Twitch => 8_500,
             Platform::Kick => 8_000,
+            Platform::Facebook => 9_000,
             Platform::Instagram => 6_000,
             Platform::TikTok => 6_000,
             Platform::X => 12_000,
@@ -255,10 +265,17 @@ impl EncoderKind {
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
 
     pub fn label(self) -> &'static str {
+        #[cfg(target_os = "macos")]
         match self {
             EncoderKind::H264Hardware => "Apple VT H.264 (hardware)",
             EncoderKind::H264Software => "Apple VT H.264 (software)",
             EncoderKind::HevcHardware => "Apple VT HEVC (hardware, Enhanced RTMP)",
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self {
+            EncoderKind::H264Hardware => "H.264 (Windows)",
+            EncoderKind::H264Software => "OpenH264 (software)",
+            EncoderKind::HevcHardware => "HEVC (hardware, Enhanced RTMP)",
         }
     }
 
@@ -551,6 +568,9 @@ pub struct AudioSettings {
     pub system_enabled: bool,
     pub system_volume: f32,
     pub system_muted: bool,
+    /// Escuchar en este equipo el audio de los vídeos que salen en directo
+    /// (como «Monitorizar y emitir» de OBS).
+    pub monitor: bool,
 }
 
 impl Default for AudioSettings {
@@ -566,6 +586,7 @@ impl Default for AudioSettings {
             system_enabled: false,
             system_volume: 1.0,
             system_muted: false,
+            monitor: false,
         }
     }
 }
@@ -890,13 +911,18 @@ impl BrowserSource {
         if url.is_empty() {
             return None;
         }
-        if url.starts_with('/') || url.starts_with('~') {
+        // Una ruta de Windows con unidad (`C:\…` o `C:/…`).
+        let drive = url.len() > 2 && url.as_bytes()[0].is_ascii_alphabetic() && url[1..].starts_with([':']) && url[2..].starts_with(['\\', '/']);
+        if url.starts_with('/') || url.starts_with('~') || drive {
             let path = if let Some(rest) = url.strip_prefix("~/") {
                 dirs::home_dir()?.join(rest).to_string_lossy().to_string()
             } else {
                 url.to_string()
             };
-            return Some(format!("file://{path}"));
+            // `file:///C:/…`: barras normales y una más delante de la unidad.
+            let path = path.replace('\\', "/");
+            let slash = if path.starts_with('/') { "" } else { "/" };
+            return Some(format!("file://{slash}{path}"));
         }
         if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
             return Some(url.to_string());
@@ -1792,7 +1818,9 @@ impl Config {
             return PathBuf::from(dir).join("config.json");
         }
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("Midulive").join("config.json")
+        // La primera vez se trae la configuración de Midulive.
+        crate::brand::migrate_dir(&base.join(crate::brand::LEGACY_DATA_DIR), &base.join(crate::brand::DATA_DIR));
+        base.join(crate::brand::DATA_DIR).join("config.json")
     }
 
     pub fn load() -> Self {
@@ -1942,6 +1970,14 @@ impl Config {
         }
         self.ensure_vertical_layouts();
         self.update_chat_defaults();
+        if !self.destinations.iter().any(|d| d.platform == Platform::Facebook) {
+            let pos = self
+                .destinations
+                .iter()
+                .position(|d| d.platform == Platform::Kick)
+                .map_or(self.destinations.len(), |i| i + 1);
+            self.destinations.insert(pos, Destination::new(Platform::Facebook));
+        }
     }
 
     /// Guarda de forma atómica y con permisos 0600 (contiene claves de emisión).
@@ -1952,6 +1988,7 @@ impl Config {
     /// Guarda sólo si ningún estado posterior (`seq` mayor) se ha guardado ya en la misma ruta.
     pub fn save_seq(&self, seq: u64) -> std::io::Result<()> {
         use std::io::Write;
+        #[cfg(unix)]
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Un guardado de fondo y el de salir pueden coincidir: con el mismo
         // temporal, uno truncaría el que el otro está a punto de renombrar, o un
@@ -1968,15 +2005,16 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         file.write_all(&data)?;
         file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, &path)?;
         latest.insert(path, seq);
         Ok(())
@@ -2412,6 +2450,7 @@ mod canvas_tests {
         assert_eq!(url("http://localhost:3000"), Some("http://localhost:3000".into()));
         assert_eq!(url("/Users/yo/overlay.html"), Some("file:///Users/yo/overlay.html".into()));
         assert!(url("~/overlay.html").unwrap().starts_with("file:///"));
+        assert_eq!(url(r"C:\overlays\chat.html"), Some("file:///C:/overlays/chat.html".into()));
     }
 
     #[test]

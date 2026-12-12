@@ -9,7 +9,7 @@ publish = false
 [lib]
 name = "platform"
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 libc = "0.2.191"

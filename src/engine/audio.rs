@@ -556,7 +556,100 @@ fn soft_clip(s: f32) -> f32 {
 
 // ---------- AAC ----------
 
+#[cfg(target_os = "macos")]
 pub use platform::aac::AacEncoder;
+
+#[cfg(not(target_os = "macos"))]
+struct AacResampler {
+    step: f64,
+    pos: f64,
+    prev: [f32; 2],
+}
+
+#[cfg(not(target_os = "macos"))]
+impl AacResampler {
+    fn new(in_rate: u32, out_rate: u32) -> Self {
+        Self { step: f64::from(in_rate) / f64::from(out_rate.max(1)), pos: 0.0, prev: [0.0; 2] }
+    }
+
+    fn push(&mut self, frame: [f32; 2], out: &mut VecDeque<i16>) {
+        let to_i16 = |s: f32| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        while self.pos < 1.0 {
+            let t = self.pos as f32;
+            out.push_back(to_i16(self.prev[0] + (frame[0] - self.prev[0]) * t));
+            out.push_back(to_i16(self.prev[1] + (frame[1] - self.prev[1]) * t));
+            self.pos += self.step;
+        }
+        self.pos -= 1.0;
+        self.prev = frame;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct AacEncoder {
+    inner: win::aac::AacEncoder,
+    in_rate: u32,
+    out_rate: u32,
+    resampler: AacResampler,
+    queued: VecDeque<i16>,
+    out_queue: VecDeque<Vec<u8>>,
+    last_packet: Vec<u8>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl AacEncoder {
+    pub fn new(in_rate: u32, out_rate: u32, _channels: u32, _block_frames: u32, bitrate_bps: u32) -> std::result::Result<Self, String> {
+        let inner = win::aac::AacEncoder::with_params(out_rate, bitrate_bps).map_err(|e| e.to_string())?;
+        Ok(Self {
+            inner,
+            in_rate,
+            out_rate,
+            resampler: AacResampler::new(in_rate, out_rate),
+            queued: VecDeque::with_capacity(BLOCK_FRAMES * CHANNELS * 2),
+            out_queue: VecDeque::new(),
+            last_packet: Vec::new(),
+        })
+    }
+
+    pub fn leading_frames(&self) -> u32 {
+        BLOCK_FRAMES as u32
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+        self.resampler = AacResampler::new(self.in_rate, self.out_rate);
+        self.queued.clear();
+        self.out_queue.clear();
+    }
+
+    pub fn encode(&mut self, pcm: &[f32]) -> std::result::Result<Option<&[u8]>, String> {
+        let to_i16 = |s: f32| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        if self.in_rate == self.out_rate {
+            for &s in pcm {
+                self.queued.push_back(to_i16(s));
+            }
+        } else {
+            for pair in pcm.chunks_exact(2) {
+                self.resampler.push([pair[0], pair[1]], &mut self.queued);
+            }
+        }
+        let block_samples = BLOCK_FRAMES * CHANNELS;
+        let mut block = [0i16; BLOCK_FRAMES * CHANNELS];
+        while self.queued.len() >= block_samples {
+            for sample in &mut block {
+                *sample = self.queued.pop_front().unwrap_or(0);
+            }
+            let packets = self.inner.encode(&block).map_err(|e| e.to_string())?;
+            self.out_queue.extend(packets);
+        }
+        if let Some(pkt) = self.out_queue.pop_front() {
+            self.last_packet = pkt;
+            Ok(Some(&self.last_packet))
+        } else {
+            Ok(None)
+        }
+    }
+}
 
 /// Codificador AAC-LC a `rate` Hz para bloques de `BLOCK_FRAMES` frames estéreo a 48 kHz.
 fn aac_encoder(rate: u32, bitrate_kbps: u32) -> Result<AacEncoder> {
@@ -566,8 +659,8 @@ fn aac_encoder(rate: u32, bitrate_kbps: u32) -> Result<AacEncoder> {
         Err(status) => bail!(
             "{}",
             trf!(
-                "No se pudo crear el codificador AAC (AudioToolbox {status})",
-                "Could not create the AAC encoder (AudioToolbox {status})"
+                "No se pudo crear el codificador AAC ({status})",
+                "Could not create the AAC encoder ({status})"
             )
         ),
     }
@@ -685,12 +778,19 @@ impl Encoding {
     }
 }
 
+/// Audio estéreo intercalado a 48 kHz que espera a sonar en los altavoces.
+pub type MonitorBuffer = Mutex<VecDeque<f32>>;
+/// Lo más que se guarda sin escuchar (si la salida se atasca, se tira lo viejo).
+pub const MONITOR_MAX_SAMPLES: usize = SAMPLE_RATE as usize / 4 * CHANNELS;
+
 pub struct Mixer {
     pub mic: Arc<AudioInput>,
     pub system: Arc<AudioInput>,
     /// Entradas que van y vienen (audio de las fuentes de vídeo). Se sueltan
     /// solas cuando su dueño desaparece.
     media: Mutex<Vec<Weak<AudioInput>>>,
+    /// Escucha local: copia del audio de los vídeos para los altavoces (ver `MonitorBuffer`).
+    monitor: Mutex<Option<Arc<MonitorBuffer>>>,
     /// A 48 kHz (la primera) y, si algún destino lo pide, a otra frecuencia.
     encodings: Mutex<Vec<Encoding>>,
     /// Limitador del máster (ver `voice::Limiter`); sólo lo usa el hilo de audio.
@@ -705,6 +805,7 @@ impl Mixer {
             mic: Arc::new(AudioInput::microphone()),
             system: Arc::new(AudioInput::default()),
             media: Mutex::new(Vec::new()),
+            monitor: Mutex::default(),
             encodings: Mutex::default(),
             limiter: Mutex::default(),
             master_peak: [AtomicU32::new(0), AtomicU32::new(0)],
@@ -715,6 +816,7 @@ impl Mixer {
             .name("midulive-audio".into())
             .spawn(move || {
                 // Un bloque cada 21 ms: QoS interactiva para despertar a tiempo.
+                #[cfg(target_os = "macos")]
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInteractive);
                 let origin = Instant::now();
                 let block_ns = BLOCK_FRAMES as u128 * 1_000_000_000;
@@ -752,11 +854,23 @@ impl Mixer {
         mix.fill(0.0);
         self.mic.mix_into(mix, block_time);
         self.system.mix_into(mix, block_time);
+        // Con la escucha activa, los vídeos se mezclan aparte para copiarlos a los altavoces.
+        let monitor = self.monitor.lock().clone();
+        let mut media_mix = monitor.as_ref().map(|_| vec![0f32; mix.len()]);
         self.media.lock().retain(|input| {
             let Some(input) = input.upgrade() else { return false };
-            input.mix_into(mix, block_time);
+            input.mix_into(media_mix.as_deref_mut().unwrap_or(&mut *mix), block_time);
             true
         });
+        if let (Some(media), Some(monitor)) = (media_mix, monitor) {
+            for (out, s) in mix.iter_mut().zip(&media) {
+                *out += s;
+            }
+            let mut queue = monitor.lock();
+            queue.extend(media.iter().map(|s| soft_clip(*s)));
+            let excess = queue.len().saturating_sub(MONITOR_MAX_SAMPLES);
+            queue.drain(..excess);
+        }
         // También sin entradas: el limitador retrasa la señal y tiene que
         // soltar lo último que sonó.
         let (frames, _) = mix.as_chunks_mut::<CHANNELS>();
@@ -787,6 +901,11 @@ impl Mixer {
     }
 
     /// Añade una entrada a la mezcla mientras siga viva.
+    /// Activa (con su búfer) o quita la escucha local de los vídeos.
+    pub fn set_monitor(&self, buffer: Option<Arc<MonitorBuffer>>) {
+        *self.monitor.lock() = buffer;
+    }
+
     pub fn add_input(&self, input: &Arc<AudioInput>) {
         self.media.lock().push(Arc::downgrade(input));
     }
@@ -875,13 +994,15 @@ mod tests {
         let (_, avg_high) = encode_noise(256);
         // 96 kbps ≈ 256 bytes/paquete; 256 kbps ≈ 683 bytes/paquete.
         assert!((180..330).contains(&avg_low), "96 kbps → {avg_low} bytes");
-        assert!((520..800).contains(&avg_high), "256 kbps → {avg_high} bytes");
+        // El AAC de Windows llega como mucho a 192 kbps ≈ 512 bytes/paquete.
+        let high = if cfg!(target_os = "macos") { 520..800 } else { 480..800 };
+        assert!(high.contains(&avg_high), "256 kbps → {avg_high} bytes");
     }
 
     #[test]
     fn aac_reanchors_to_session_time_after_repeated_mixer_stalls() {
         let mixer = Mixer {
-            mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
+            mic: Arc::default(), system: Arc::default(), media: Mutex::default(), monitor: Mutex::default(),
             encodings: Mutex::default(), limiter: Mutex::default(), master_peak: Default::default(), running: AtomicBool::new(false),
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -911,7 +1032,7 @@ mod tests {
     #[test]
     fn a_second_rate_keeps_the_clock_of_the_first() {
         let mixer = Mixer {
-            mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
+            mic: Arc::default(), system: Arc::default(), media: Mutex::default(), monitor: Mutex::default(),
             encodings: Mutex::default(), limiter: Mutex::default(), master_peak: Default::default(), running: AtomicBool::new(false),
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -941,7 +1062,7 @@ mod tests {
     fn manual_resync_keeps_shared_aac_continuous_for_recording() {
         let encode = |resync: bool| {
             let mixer = Mixer {
-                mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
+                mic: Arc::default(), system: Arc::default(), media: Mutex::default(), monitor: Mutex::default(),
                 encodings: Mutex::default(), limiter: Mutex::default(), master_peak: Default::default(), running: AtomicBool::new(false),
             };
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1136,6 +1257,7 @@ mod tests {
             mic: Arc::new(AudioInput::default()),
             system: Arc::new(AudioInput::default()),
             media: Mutex::new(Vec::new()),
+            monitor: Mutex::default(),
             encodings: Mutex::default(),
             limiter: Mutex::default(),
             master_peak: [AtomicU32::new(0), AtomicU32::new(0)],
@@ -1154,12 +1276,50 @@ mod tests {
     }
 
     #[test]
+    fn monitor_copies_only_the_videos() {
+        let mixer = Mixer {
+            mic: Arc::new(AudioInput::default()),
+            system: Arc::new(AudioInput::default()),
+            media: Mutex::new(Vec::new()),
+            monitor: Mutex::default(),
+            encodings: Mutex::default(),
+            limiter: Mutex::default(),
+            master_peak: [AtomicU32::new(0), AtomicU32::new(0)],
+            running: AtomicBool::new(false),
+        };
+        let video = Arc::new(AudioInput::default());
+        mixer.add_input(&video);
+        let mut mix = vec![0f32; BLOCK_FRAMES * CHANNELS];
+        let buffer = Arc::new(MonitorBuffer::default());
+        mixer.set_monitor(Some(buffer.clone()));
+        video.push_interleaved(&vec![0.25f32; BLOCK_FRAMES * 6], 2, None);
+        // El micrófono no se escucha: se oiría a uno mismo con retraso.
+        mixer.mic.push_interleaved(&vec![0.5f32; BLOCK_FRAMES * 6], 2, None);
+        mixer.process(&mut mix, Instant::now(), false);
+        let heard: Vec<f32> = buffer.lock().iter().copied().collect();
+        assert_eq!(heard.len(), BLOCK_FRAMES * CHANNELS);
+        assert!(heard.iter().all(|s| (s - 0.25).abs() < 1e-3), "se escucha el vídeo y no el micrófono");
+        assert!((mix[LIMITER_LOOKAHEAD * CHANNELS] - 0.75).abs() < 0.1, "el directo lleva vídeo y micrófono");
+        // Si la salida no consume, sólo se guarda lo más reciente.
+        for _ in 0..40 {
+            video.push_interleaved(&vec![0.25f32; BLOCK_FRAMES * 2], 2, None);
+            mixer.process(&mut mix, Instant::now(), false);
+        }
+        assert!(buffer.lock().len() <= MONITOR_MAX_SAMPLES);
+        mixer.set_monitor(None);
+        buffer.lock().clear();
+        mixer.process(&mut mix, Instant::now(), false);
+        assert!(buffer.lock().is_empty(), "sin escucha no se copia nada");
+    }
+
+    #[test]
     fn master_peak_follows_input_volume() {
         // La salida se mide después del volumen de cada entrada: es lo que se emite.
         let mixer = Mixer {
             mic: Arc::new(AudioInput::default()),
             system: Arc::new(AudioInput::default()),
             media: Mutex::new(Vec::new()),
+            monitor: Mutex::default(),
             encodings: Mutex::default(),
             limiter: Mutex::default(),
             master_peak: [AtomicU32::new(0), AtomicU32::new(0)],
@@ -1193,6 +1353,7 @@ mod tests {
             mic: Arc::new(AudioInput::microphone()),
             system: Arc::new(AudioInput::default()),
             media: Mutex::new(Vec::new()),
+            monitor: Mutex::default(),
             encodings: Mutex::default(),
             limiter: Mutex::default(),
             master_peak: [AtomicU32::new(0), AtomicU32::new(0)],

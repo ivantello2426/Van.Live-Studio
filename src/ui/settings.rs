@@ -473,9 +473,9 @@ fn twitch_block(ix: usize, dest: &Destination, main: &Entity<MainView>, m: &Main
                 .child(Switch::new(("enhanced", ix)).small().checked(dest.enhanced).on_change(set_twitch(&main, id, TwitchOption::Enhanced))),
         )
         .child(hint(tr(
-            "Midulive codifica aquí las calidades que pide Twitch (en el Media Engine, sin CPU) y las envía juntas: \
+            "Van.Live Studio codifica aquí las calidades que pide Twitch (en el Media Engine, sin CPU) y las envía juntas: \
              tus espectadores eligen calidad sin depender de la transcodificación de Twitch.",
-            "Midulive encodes the qualities Twitch asks for here (on the Media Engine, no CPU) and sends them \
+            "Van.Live Studio encodes the qualities Twitch asks for here (on the Media Engine, no CPU) and sends them \
              together: your viewers pick a quality without relying on Twitch transcoding.",
         )))
         .when(dest.enhanced, |el| {
@@ -649,13 +649,8 @@ impl SettingsView {
                                                 menu = menu.item(
                                                     PopupMenuItem::new(canvas.label())
                                                         .checked(canvas == current)
-                                                        .on_click(move |_, _, cx| {
-                                                            weak.update(cx, |m, cx| {
-                                                                if let Some(d) = m.config.destinations.iter_mut().find(|d| d.id == id) {
-                                                                    d.canvas = canvas;
-                                                                    m.settings_changed(cx);
-                                                                }
-                                                            })
+                                                        .on_click(move |_, window, cx| {
+                                                            weak.update(cx, |m, cx| m.set_destination_canvas(id, canvas, window, cx))
                                                             .ok();
                                                         }),
                                                 );
@@ -1012,8 +1007,8 @@ impl SettingsView {
             .child(field(
                 tr("Audio del sistema", "System audio"),
                 Some(tr(
-                    "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Midulive se excluye.",
-                    "Captures what plays on the Mac (needs the screen recording permission). Midulive's own audio is left out.",
+                    "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Van.Live Studio se excluye.",
+                    "Captures what plays on the Mac (needs the screen recording permission). Van.Live Studio's own audio is left out.",
                 )),
                 Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                     m.config.audio.system_enabled = *on;
@@ -1179,7 +1174,10 @@ impl SettingsView {
                         ),
                 )
         });
+        #[cfg(target_os = "macos")]
         let missing_permission = (learning || !bindings.is_empty()) && !::platform::input::has_permission();
+        #[cfg(not(target_os = "macos"))]
+        let missing_permission = false;
         let language = m.config.ui.language;
         let languages = crate::i18n::Language::ALL.iter().map(|l| (l.label().to_string(), *l)).collect();
         v_flex()
@@ -1203,8 +1201,8 @@ impl SettingsView {
             .when(missing_permission, |el| {
                 el.child(notice(
                     tr(
-                        "Falta el permiso de Accesibilidad: actívalo para Midulive en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.",
-                        "Accessibility permission missing: turn it on for Midulive in System Settings → Privacy & Security → Accessibility.",
+                        "Falta el permiso de Accesibilidad: actívalo para Van.Live Studio en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.",
+                        "Accessibility permission missing: turn it on for Van.Live Studio in System Settings → Privacy & Security → Accessibility.",
                     ),
                     cx,
                 ))

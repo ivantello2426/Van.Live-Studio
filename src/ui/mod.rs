@@ -134,9 +134,12 @@ const ICONS: &[(&str, &[u8])] = embedded_icons![
 /// Logos oficiales a color (Simple Icons, CC0). Se pintan con `img()`, que
 /// respeta los colores del SVG; `svg()` sólo admite un color.
 const PLATFORM_LOGOS: &[(&str, &[u8])] = &[
+    // Logo de Van.Live (barra superior y «Acerca de»).
+    (crate::brand::LOGO_ASSET, include_bytes!("../../resources/windows/vanlive.png")),
     ("midulive/platforms/youtube.svg", include_bytes!("../../resources/platforms/youtube.svg")),
     ("midulive/platforms/twitch.svg", include_bytes!("../../resources/platforms/twitch.svg")),
     ("midulive/platforms/kick.svg", include_bytes!("../../resources/platforms/kick.svg")),
+    ("midulive/platforms/facebook.svg", include_bytes!("../../resources/platforms/facebook.svg")),
     ("midulive/platforms/instagram.svg", include_bytes!("../../resources/platforms/instagram.svg")),
     ("midulive/platforms/tiktok.svg", include_bytes!("../../resources/platforms/tiktok.svg")),
     ("midulive/platforms/x.svg", include_bytes!("../../resources/platforms/x.svg")),
@@ -161,6 +164,7 @@ pub fn platform_logo_sized(platform: Platform, size: f32, muted: Hsla) -> AnyEle
         Platform::YouTube => "midulive/platforms/youtube.svg",
         Platform::Twitch => "midulive/platforms/twitch.svg",
         Platform::Kick => "midulive/platforms/kick.svg",
+        Platform::Facebook => "midulive/platforms/facebook.svg",
         Platform::Instagram => "midulive/platforms/instagram.svg",
         Platform::TikTok => "midulive/platforms/tiktok.svg",
         Platform::X => "midulive/platforms/x.svg",
@@ -179,7 +183,7 @@ pub fn platform_logo_sized(platform: Platform, size: f32, muted: Hsla) -> AnyEle
 }
 
 /// Recursos de gpui-kit más los iconos propios incrustados en el binario.
-struct AppAssets;
+pub(crate) struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -267,49 +271,61 @@ fn apply_theme(cx: &mut App) {
 }
 
 fn bind_keys(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    macro_rules! k {
+        ($rest:literal) => {
+            concat!("cmd-", $rest)
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    macro_rules! k {
+        ($rest:literal) => {
+            concat!("ctrl-", $rest)
+        };
+    }
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-shift-s", ToggleStream, None),
-        KeyBinding::new("cmd-shift-r", ToggleRecord, None),
-        KeyBinding::new("cmd-1", Scene1, None),
-        KeyBinding::new("cmd-2", Scene2, None),
-        KeyBinding::new("cmd-3", Scene3, None),
-        KeyBinding::new("cmd-4", Scene4, None),
-        KeyBinding::new("cmd-5", Scene5, None),
-        KeyBinding::new("cmd-6", Scene6, None),
-        KeyBinding::new("cmd-7", Scene7, None),
-        KeyBinding::new("cmd-8", Scene8, None),
-        KeyBinding::new("cmd-9", Scene9, None),
-        // En teclados donde «+» va con mayúsculas, ⌘= también agranda.
-        KeyBinding::new("cmd-+", ChatZoomIn, None),
-        KeyBinding::new("cmd-=", ChatZoomIn, None),
-        KeyBinding::new("cmd--", ChatZoomOut, None),
-        KeyBinding::new("backspace", DeleteSelected, Some("Midulive")),
-        KeyBinding::new("delete", DeleteSelected, Some("Midulive")),
-        KeyBinding::new("left", NudgeLeft, Some("Midulive")),
-        KeyBinding::new("right", NudgeRight, Some("Midulive")),
-        KeyBinding::new("up", NudgeUp, Some("Midulive")),
-        KeyBinding::new("down", NudgeDown, Some("Midulive")),
+        KeyBinding::new(k!("q"), Quit, None),
+        KeyBinding::new(k!(","), OpenSettings, None),
+        KeyBinding::new(k!("shift-s"), ToggleStream, None),
+        KeyBinding::new(k!("shift-r"), ToggleRecord, None),
+        KeyBinding::new(k!("1"), Scene1, None),
+        KeyBinding::new(k!("2"), Scene2, None),
+        KeyBinding::new(k!("3"), Scene3, None),
+        KeyBinding::new(k!("4"), Scene4, None),
+        KeyBinding::new(k!("5"), Scene5, None),
+        KeyBinding::new(k!("6"), Scene6, None),
+        KeyBinding::new(k!("7"), Scene7, None),
+        KeyBinding::new(k!("8"), Scene8, None),
+        KeyBinding::new(k!("9"), Scene9, None),
+        // En teclados donde «+» va con mayúsculas, ⌘= / Ctrl+= también agranda.
+        KeyBinding::new(k!("+"), ChatZoomIn, None),
+        KeyBinding::new(k!("="), ChatZoomIn, None),
+        KeyBinding::new(k!("-"), ChatZoomOut, None),
+        KeyBinding::new("backspace", DeleteSelected, Some("VanLive")),
+        KeyBinding::new("delete", DeleteSelected, Some("VanLive")),
+        KeyBinding::new("left", NudgeLeft, Some("VanLive")),
+        KeyBinding::new("right", NudgeRight, Some("VanLive")),
+        KeyBinding::new("up", NudgeUp, Some("VanLive")),
+        KeyBinding::new("down", NudgeDown, Some("VanLive")),
         // En el contexto de la ventana principal: dentro de un campo de texto
         // ganan los atajos propios del campo (deshacer texto, copiar texto).
-        KeyBinding::new("cmd-z", Undo, Some("Midulive")),
-        KeyBinding::new("cmd-shift-z", Redo, Some("Midulive")),
-        KeyBinding::new("cmd-y", Redo, Some("Midulive")),
-        KeyBinding::new("cmd-c", CopyItem, Some("Midulive")),
-        KeyBinding::new("cmd-v", PasteItem, Some("Midulive")),
+        KeyBinding::new(k!("z"), Undo, Some("VanLive")),
+        KeyBinding::new(k!("shift-z"), Redo, Some("VanLive")),
+        KeyBinding::new(k!("y"), Redo, Some("VanLive")),
+        KeyBinding::new(k!("c"), CopyItem, Some("VanLive")),
+        KeyBinding::new(k!("v"), PasteItem, Some("VanLive")),
     ]);
 }
 
 /// Menús de la app, en el idioma actual (se rehacen al cambiarlo).
 pub fn set_menus(cx: &mut App) {
     cx.set_menus([
-        Menu::new("Midulive").items([
-            MenuItem::action(tr("Acerca de Midulive", "About Midulive"), ShowAbout),
+        Menu::new("Van.Live Studio").items([
+            MenuItem::action(tr("Acerca de Van.Live Studio", "About Van.Live Studio"), ShowAbout),
             MenuItem::separator(),
             MenuItem::action(tr("Ajustes…", "Settings…"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action(tr("Salir de Midulive", "Quit Midulive"), Quit),
+            MenuItem::action(tr("Salir de Van.Live Studio", "Quit Van.Live Studio"), Quit),
         ]),
         Menu::new(tr("Edición", "Edit")).items([
             MenuItem::action(tr("Deshacer", "Undo"), Undo),
@@ -336,7 +352,15 @@ pub fn run() {
             // El idioma del sistema antes de cargar: una configuración nueva crea
             // su escena por defecto con el nombre en ese idioma.
             crate::i18n::apply(crate::i18n::Language::System);
-            let config = Config::load();
+            let is_new = !Config::path().exists();
+            let mut config = Config::load();
+            #[cfg(not(target_os = "macos"))]
+            if is_new {
+                config.vertical.enabled = true;
+                config.ensure_vertical_layouts();
+            }
+            #[cfg(target_os = "macos")]
+            let _ = is_new;
             crate::i18n::apply(config.ui.language);
             set_menus(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
@@ -344,7 +368,10 @@ pub fn run() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1040.), px(640.))),
+                    is_resizable: true,
+                    is_minimizable: true,
                     titlebar: Some(TitlebarOptions {
+                        title: Some(crate::brand::APP_NAME.into()),
                         // gpui-component coloca los semáforos para una barra de 34 px (y = 9);
                         // la nuestra es más alta, así que los bajamos para centrarlos.
                         traffic_light_position: Some(point(px(9.), px(9. + (main_view::TOP_HEIGHT - 34.) / 2.))),

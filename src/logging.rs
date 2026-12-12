@@ -31,8 +31,8 @@ static PENDING: OnceLock<Receiver<String>> = OnceLock::new();
 
 impl log::Log for Logger {
     fn enabled(&self, meta: &log::Metadata) -> bool {
-        // Lo informativo, sólo de la app y de su capa sobre macOS (`platform`).
-        meta.level() <= log::Level::Warn || ["midulive", "platform"].iter().any(|t| meta.target().starts_with(t))
+        // Lo informativo, sólo de la app y de sus capas de plataforma (`platform`, `win`).
+        meta.level() <= log::Level::Warn || ["vanlive", "midulive", "platform", "win"].iter().any(|t| meta.target().starts_with(t))
     }
 
     fn log(&self, record: &log::Record) {
@@ -61,7 +61,10 @@ fn log_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("MIDULIVE_LOG_DIR") {
         return Some(PathBuf::from(dir));
     }
-    Some(dirs::home_dir()?.join("Library/Logs/Midulive"))
+    #[cfg(target_os = "macos")]
+    return Some(dirs::home_dir()?.join("Library/Logs").join(crate::brand::DATA_DIR));
+    #[cfg(not(target_os = "macos"))]
+    Some(dirs::data_local_dir().or_else(dirs::home_dir)?.join(crate::brand::DATA_DIR).join("Logs"))
 }
 
 /// Ruta del registro, si se pudo abrir.
@@ -119,6 +122,7 @@ pub fn init() {
             let spawned = std::thread::Builder::new()
                 .name("midulive-log".into())
                 .spawn(move || {
+                    #[cfg(target_os = "macos")]
                     platform::process::set_thread_qos(platform::process::ThreadQos::Utility);
                     writer(rx, file)
                 });

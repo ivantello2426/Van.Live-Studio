@@ -844,6 +844,33 @@ impl Engine {
         self.inner.preview.lock()[ix(canvas)].clone()
     }
 
+    // Modo estudio: por ahora sólo en el motor de Windows; aquí no hace nada y
+    // la interfaz no ofrece el botón (`studio_supported`).
+    pub fn studio_supported(&self) -> bool {
+        false
+    }
+
+    // Escucha local de los vídeos: por ahora sólo en Windows.
+    pub fn monitor_supported(&self) -> bool {
+        false
+    }
+
+    pub fn set_studio(&self, _on: bool) {}
+
+    pub fn studio(&self) -> bool {
+        false
+    }
+
+    pub fn studio_transition(&self) {}
+
+    pub fn program_scene_id(&self) -> u64 {
+        self.inner.scene.lock().id
+    }
+
+    pub fn program_frame(&self) -> Option<PixelBuffer> {
+        None
+    }
+
     pub fn set_preview_size(&self, canvas: Canvas, width: u32, height: u32) {
         let size = (width.clamp(64, 3840), height.clamp(64, 3840));
         let mut current = self.inner.preview_size.lock();
@@ -1070,7 +1097,7 @@ impl Engine {
 
     pub fn start_stream(&self, config: &Config) -> Result<()> {
         if !self.inner.running.load(Ordering::Relaxed) {
-            bail!(tr("Midulive se está cerrando", "Midulive is closing"));
+            bail!(tr("Van.Live Studio se está cerrando", "Van.Live Studio is closing"));
         }
         if self.is_streaming() {
             return Ok(());
@@ -1214,6 +1241,12 @@ impl Engine {
 
     /// Quita un destino de la emisión en curso. Si su lienzo se queda sin
     /// destinos (y no se graba), se para su codificador.
+    /// Cambiar el lienzo de un destino en pleno directo: en macOS se aplica en la
+    /// próxima emisión (el motor de Windows lo mueve al momento).
+    pub fn move_destination(&self, _dest: &Destination, _config: &Config) -> Result<bool> {
+        Ok(false)
+    }
+
     pub fn remove_destination(&self, id: u64) {
         if self.remove_enhanced(id) {
             self.end_idle_pipelines();
@@ -1277,7 +1310,7 @@ impl Engine {
     /// Graba el lienzo principal.
     pub fn start_record(&self, config: &Config) -> Result<PathBuf> {
         if !self.inner.running.load(Ordering::Relaxed) {
-            bail!(tr("Midulive se está cerrando", "Midulive is closing"));
+            bail!(tr("Van.Live Studio se está cerrando", "Van.Live Studio is closing"));
         }
         if let Some(path) = self.inner.last_record_path.lock().clone().filter(|_| self.is_recording()) {
             return Ok(path);

@@ -8,9 +8,21 @@ fn main() {
 
     // Incrusta Info.plist en el binario para que macOS muestre los diálogos de
     // permisos (cámara, micrófono) también al ejecutar con `cargo run`, sin bundle.
-    let plist = root.join("resources/Info.plist");
-    println!("cargo:rerun-if-changed={}", plist.display());
-    println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
+    // Solo en macOS: el enlazador de Windows (MSVC) no entiende esta opción.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let plist = root.join("resources/Info.plist");
+        println!("cargo:rerun-if-changed={}", plist.display());
+        println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
+    }
+
+    // Icono de Van.Live en el .exe (también lo usa GPUI para la ventana).
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let rc = root.join("resources/windows/vanlive.rc");
+        println!("cargo:rerun-if-changed={}", rc.display());
+        println!("cargo:rerun-if-changed={}", root.join("resources/windows/vanlive.ico").display());
+        embed_resource::compile(&rc, embed_resource::NONE).manifest_optional().unwrap();
+    }
 
     // Lo que ya viene en el entorno manda sobre `.env.local`. Si el archivo no
     // existe no se vigila (Cargo recompilaría siempre): tras crearlo, `touch build.rs`.

@@ -1,78 +1,157 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Midulive icon">
+  <img src="resources/windows/vanlive.png" width="128" height="128" alt="Icono de Van.Live Studio">
 </p>
 
-<h1 align="center">Midulive</h1>
+<h1 align="center">Van.Live Studio</h1>
 
 <p align="center">
-  <b>Go live everywhere at once. Native on macOS, light on your Mac.</b><br>
-  A native alternative to OBS, written in Rust.
-</p>
-
-<p align="center">
-  <a href="https://github.com/midudev/midulive/releases/latest"><b>Download for macOS</b></a>
-  &nbsp;·&nbsp;
-  <a href="docs/GUIDE.md">Guide</a>
-  &nbsp;·&nbsp;
-  <a href="docs/DEVELOPMENT.md">Build from source</a>
+  <b>Transmite en vivo a todas partes a la vez, desde Windows y macOS.</b><br>
+  Una alternativa nativa a OBS, escrita en Rust.
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Midulive with a horizontal and a vertical canvas, streaming to YouTube, Twitch, Kick and TikTok">
+  <i>Based on Midulive by midudev (<a href="https://github.com/midudev/midulive">https://github.com/midudev/midulive</a>)</i>
 </p>
 
-## Features
+> [!NOTE]
+> **Van.Live Studio es un fork de [Midulive](https://github.com/midudev/midulive)**, la app creada por
+> **[Miguel Ángel Durán (midudev)](https://github.com/midudev)**. Todo el diseño, el motor de
+> composición y emisión, la interfaz y casi todo el código son trabajo suyo. Van.Live Studio parte de ahí
+> para llevarlo a Windows y añadir algunas funciones. No es la versión oficial de Midulive ni está
+> respaldado por su autor: los errores de este fork son nuestros, no suyos.
 
-- **Multistream** to YouTube, Twitch, Kick, Instagram, TikTok, X or any RTMP server. Encoded once, sent everywhere; a dropped destination reconnects on its own.
-- **Horizontal and vertical at the same time**: a second 9:16 canvas with its own layout for TikTok, Instagram and YouTube Shorts.
-- **Twitch and YouTube built in**: sign in and the stream key sets itself. Both chats in one panel, stream title and category without leaving the app, Twitch Enhanced Broadcasting.
-- **Sources**: screen, window, camera, mic, images, video, text, countdowns, web pages and on-screen chat.
-- **Camera background removal** without a green screen, on the Neural Engine.
-- **Recording** to MP4 straight from the stream, no second encode. The file stays playable even if your Mac loses power.
-- **Built for long streams**: adaptive bitrate when your upload struggles, and cameras, mics and captures that recover by themselves.
-- In **English and Spanish**.
+## Créditos
 
-## Light by design
+- **Autor principal:** [Miguel Ángel Durán (midudev)](https://github.com/midudev), creador de
+  [Midulive](https://github.com/midudev/midulive). Copyright © 2026 Miguel Ángel Durán.
+- **Van.Live Studio (fork):** port a Windows y las mejoras de la lista de abajo.
+- Gracias también a [OBS Studio](https://obsproject.com) y a todas las personas que lo han hecho
+  posible durante años: Midulive no comparte código con OBS, pero le debe mucho al camino que abrió.
 
-Midulive vs OBS Studio, streaming the same scene (4K screen, 4K camera, microphone and a web overlay):
+Si te gusta este proyecto, dale una estrella y apoya primero al
+[original](https://github.com/midudev/midulive).
 
-|                    | Midulive     | OBS Studio 33 | Midulive uses |
-| ------------------ | ------------ | ------------- | ------------- |
-| CPU (one core)     | **27 %**     | 37 %          | 27 % less     |
-| Memory             | **659 MB**   | 1,579 MB      | 58 % less     |
-| GPU time           | **73 ms/s**  | 120 ms/s      | 39 % less     |
-| Threads            | **46**       | 131           | 65 % less     |
+## Qué añade Van.Live Studio a Midulive
 
-<sub>Apple M4 Max. H.264 1080p30 at 6000 kbps CBR, hardware encoder, to a local RTMP server; average of 60 s. OBS Studio 33.0.3 with the OpenGL renderer; web overlay processes included.</sub>
+### Windows
+Midulive es una app solo para macOS (Metal, VideoToolbox, ScreenCaptureKit). Van.Live Studio tiene un motor
+para Windows con la misma interfaz:
 
-Video never touches the CPU: capture, compositing (Metal), preview and hardware encoding (VideoToolbox) share the same GPU buffers. When nothing on screen changes, nothing is redrawn. No Electron, no Chromium, no ffmpeg.
+- **Captura** de pantallas y ventanas con Windows Graphics Capture.
+- **Audio** del micrófono y del sistema (loopback) con WASAPI, mezclado con el mismo mezclador del
+  original.
+- **Codificación** H.264 por hardware con Media Foundation (con OpenH264 de respaldo) y AAC con
+  Media Foundation.
+- **Emisión** RTMP/RTMPS a varios destinos a la vez, con reconexión, y **grabación** en MP4.
+- **Lienzo vertical 9:16** junto al horizontal, también en Windows.
+- Atajos con `Ctrl` en lugar de `⌘`.
 
-## Install
+### Funciones nuevas
+- **Reproducción de vídeo** (Windows): las fuentes de vídeo se reproducen directamente, con imagen y
+  sonido sincronizados, con repetición y silencio, decodificadas con Media Foundation.
+- **Modo estudio** (Windows): como en OBS, a la izquierda la *vista previa* que editas y a la derecha
+  el *programa* que sale en vivo. El botón **Transición** pasa la vista previa al directo con la
+  transición configurada.
+- **Escuchar (monitor de audio)** (Windows): oye en tu PC el audio de los vídeos que salen en
+  directo, como «Monitorizar y emitir» de OBS. El micrófono y el audio del sistema no se repiten, y se
+  avisa si el audio del sistema lo captaría dos veces.
+- **Facebook Live** como destino.
 
-1. Download the latest `Midulive-…-macos-arm64.zip` from [Releases](https://github.com/midudev/midulive/releases/latest).
-2. Unzip it and move **Midulive** to Applications.
-3. Open it, add your stream keys in **Settings → Stream** (`⌘,`) and hold **Start Streaming**.
+### Correcciones
+- Las rutas locales en las fuentes web (`C:\…`, `~/…`) se convierten en `file:///` válidos en
+  Windows.
+- Twitch Enhanced Broadcasting recibe la memoria real del equipo y el sistema correcto en Windows.
+- Las pruebas que suponían un Mac ahora tienen en cuenta cada plataforma.
 
-Requires macOS 14 or later on Apple Silicon.
+### Al pasar de Midulive a Van.Live Studio
+La primera vez que abres Van.Live Studio se copia tu configuración de Midulive (escenas, fuentes, destinos)
+a la carpeta `%APPDATA%\Van.Live`. La de Midulive queda intacta.
 
-## Build from source
+## Funciones (heredadas de Midulive)
+
+- **Multistream** a YouTube, Twitch, Kick, Facebook, Instagram, TikTok, X o cualquier servidor RTMP.
+  Se codifica una vez y se envía a todos; un destino que se cae se reconecta solo.
+- **Horizontal y vertical a la vez**: un segundo lienzo 9:16 con su propia composición.
+- **Twitch y YouTube integrados**: inicias sesión y la clave se pone sola. Los dos chats en un panel,
+  título y categoría sin salir de la app, Twitch Enhanced Broadcasting.
+- **Fuentes**: pantalla, ventana, cámara, micrófono, imágenes, vídeo, texto, cuentas atrás, páginas
+  web y el chat en pantalla.
+- **Grabación** en MP4 directamente desde la emisión.
+- Pensado para **directos largos**: bitrate adaptativo y dispositivos que se recuperan solos.
+- En **español e inglés**.
+
+En macOS, Midulive mide un 27 % menos de CPU y un 58 % menos de memoria que OBS Studio con la misma
+escena (cifras del proyecto original; ver su [README](https://github.com/midudev/midulive#readme)).
+
+## Estado en Windows
+
+Funciona: escenas y fuentes, captura de pantalla y ventana, imágenes, texto, cuentas atrás, vídeo,
+micrófono y audio del sistema, chat en pantalla, multistream, grabación, lienzo vertical, modo
+estudio y escucha.
+
+Aún no: cámara, fuentes web (se ven como un recuadro con su nombre), quitar el fondo de la cámara y
+uso de GPU en el panel de estado.
+
+## Compilar
+
+Necesitas [Rust](https://rustup.rs) y, en Windows, las Visual Studio Build Tools («Desarrollo para
+el escritorio con C++»).
 
 ```sh
-git clone https://github.com/midudev/midulive && cd midulive
+git clone <url-de-este-fork> van-live && cd van-live
 cargo run --release
 ```
 
-Signing in to Twitch or YouTube needs your own app credentials in `.env.local`: see [Development](docs/DEVELOPMENT.md#platform-credentials).
+El ejecutable es `target/release/vanlive.exe` (o `vanlive` en macOS). En Windows lleva el icono y el
+runtime de C incrustados (`.cargo/config.toml`): es un solo `.exe` que funciona sin instalar nada más.
 
-## Thanks
+### Instalador de Windows
 
-To [OBS Studio](https://obsproject.com) and everyone who has built it over the years. For more than a decade they have made live streaming free and open for everyone, and their work is the bar every streaming app is measured against. Midulive is an independent project that shares no code with OBS Studio, but it owes a lot to the path they opened. Thank you.
+Con [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`):
 
-## License
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
 
-Midulive is free software under the [GNU GPL v3](LICENSE), with two [additional terms](NOTICE.md):
+Genera `dist\Van.Live-Studio-Setup-<versión>.exe` (unos 10 MB): asistente en español, accesos directos en
+el menú Inicio y, si se elige, en el escritorio, y desinstalador en «Agregar o quitar programas».
+Se instala por usuario sin pedir administrador. Al desinstalar se conserva la configuración de
+`%APPDATA%\Van.Live`. La definición está en [installer/vanlive.iss](installer/vanlive.iss).
 
-- **Credit**: anything built from Midulive must say *"Based on Midulive by midudev"* in its About window.
-- **Name and icon**: forks need their own name and icon. See [TRADEMARKS.md](TRADEMARKS.md).
+Para iniciar sesión en Twitch o YouTube hacen falta credenciales de una app propia en `.env.local`:
+ver [Desarrollo](docs/DEVELOPMENT.md#platform-credentials). Un fork debe registrar **sus propias**
+apps de Twitch y YouTube, no usar las de Midulive.
 
-Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Platform logos are trademarks of their owners.
+OpenH264 se compila desde el código fuente y no incluye la licencia de patentes de Cisco: revísalo
+antes de distribuir binarios.
+
+## Estructura
+
+| Ruta                | Qué hay                                                                   |
+| ------------------- | ------------------------------------------------------------------------- |
+| `src/`              | La app: motor (captura, composición, audio, codificación), interfaz y configuración |
+| `src/engine/win_*`  | Motor de Windows de Van.Live Studio (captura, composición, vídeo, codificación)   |
+| `src/brand.rs`      | Nombre de la app, atribución y migración desde Midulive                    |
+| `crates/platform/`  | Enlaces seguros a los frameworks de macOS (de Midulive)                    |
+| `crates/win/`       | Enlaces seguros a Media Foundation y Windows (de Van.Live Studio)                 |
+| `vendor/gpui-pre/`  | Framework de interfaz incluido en el repositorio                           |
+| `resources/`        | Logos de plataformas, `Info.plist`, permisos y traducciones                |
+| `docs/`             | [Guía de uso](docs/GUIDE.md) y [notas de desarrollo](docs/DEVELOPMENT.md) (de Midulive) |
+
+## Seguridad
+
+¿Encontraste una vulnerabilidad? Sigue la [política de seguridad](SECURITY.md) en lugar de abrir un
+issue público.
+
+## Licencia
+
+Van.Live Studio, como Midulive, es software libre bajo la [GNU GPL v3](LICENSE), con los
+[términos adicionales](NOTICE.md) de Midulive:
+
+- **Atribución**: todo lo que parta de Midulive debe decir *"Based on Midulive by midudev"* en su
+  ventana «Acerca de». Van.Live Studio lo muestra ahí y al principio de este README.
+- **Nombre e icono**: «Midulive» y su icono son marcas de Miguel Ángel Durán. Por eso este fork se
+  llama Van.Live Studio y no usa el icono de Midulive. Ver [TRADEMARKS.md](TRADEMARKS.md).
+
+Los avisos de terceros están en [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Los logos de las
+plataformas son marcas de sus dueños.

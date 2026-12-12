@@ -330,7 +330,12 @@ impl YouTube {
         if let Some(client) = self.client.take() {
             let (access, refresh) = client.tokens();
             // Revocar el refresh token anula también los de acceso.
+            #[cfg(target_os = "macos")]
             ::platform::process::spawn_detached("youtube-revoke", move || {
+                api::revoke(if refresh.is_empty() { &access } else { &refresh });
+            });
+            #[cfg(not(target_os = "macos"))]
+            let _ = std::thread::Builder::new().name("youtube-revoke".into()).spawn(move || {
                 api::revoke(if refresh.is_empty() { &access } else { &refresh });
             });
         }
@@ -715,8 +720,8 @@ pub fn settings_block(yt: &Entity<YouTube>, main: &Entity<MainView>, cx: &App) -
                 .rounded(theme.radius)
                 .bg(palette::accent().opacity(0.1))
                 .child(div().text_sm().child(tr(
-                    "Autoriza Midulive con tu cuenta de Google en el navegador.",
-                    "Authorize Midulive with your Google account in the browser.",
+                    "Autoriza Van.Live Studio con tu cuenta de Google en el navegador.",
+                    "Authorize Van.Live Studio with your Google account in the browser.",
                 )))
                 .child(
                     h_flex()

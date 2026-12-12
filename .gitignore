@@ -1,4 +1,31 @@
+# Compilación y empaquetado
 target
 dist
-.env.local
+
+# Secretos y credenciales locales (las de Twitch/YouTube van en .env.local)
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+
+# Web (Cloudflare Worker): estado local de wrangler y dependencias
+web/.wrangler
+web/.dev.vars
+web/node_modules
+node_modules
+
+# Registros, volcados y temporales
+*.log
+*.pdb
+*.profraw
+
+# Editores y sistema operativo
 .DS_Store
+Thumbs.db
+desktop.ini
+.vscode
+.idea
+*.swp
+*~

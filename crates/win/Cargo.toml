@@ -1,0 +1,13 @@
+[package]
+name = "midulive-win"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Capa segura sobre las APIs de Windows que usa Midulive (todo su FFI `unsafe` vive aquí)."
+publish = false
+
+[lib]
+name = "win"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Variant"] }

@@ -1247,12 +1247,16 @@ mod tests {
         let mut cx = VisualTestContext::from_window(handle, cx);
         let height = |cx: &mut VisualTestContext| cx.debug_bounds("chat-line-on-stream").unwrap().size.height;
         let normal = height(&mut cx);
-        cx.simulate_keystrokes("cmd-+ cmd-= cmd-+");
+        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        cx.simulate_keystrokes(&format!("{modifier}-+ {modifier}-= {modifier}-+"));
         assert!(height(&mut cx) > normal, "⌘+ agranda la letra");
-        cx.simulate_keystrokes("cmd-- cmd-- cmd--");
+        cx.simulate_keystrokes(&format!("{modifier}-- {modifier}-- {modifier}--"));
         assert_eq!(height(&mut cx), normal, "⌘- la reduce");
 
         // La X de la tarjeta, cuando el motor ya la ha colocado en el lienzo.
+        // En Windows el motor no compone imagen en las pruebas hasta que se le pide.
+        #[cfg(not(target_os = "macos"))]
+        main.read_with(&cx, |m, _| m.engine.start_rendering_for_tests());
         let start = std::time::Instant::now();
         let button = loop {
             cx.update(|window, cx| frame(window, cx));
@@ -1347,7 +1351,7 @@ mod tests {
 
         // El formulario se rellena con la información del canal de Twitch.
         panel.read_with(cx, |p, cx| {
-            assert_eq!(p.title.read(cx).value().as_ref(), "Programando Midulive");
+            assert_eq!(p.title.read(cx).value().as_ref(), "Programando Van.Live Studio");
             assert_eq!(p.tags.read(cx).value().as_ref(), "Español, programacion");
             assert_eq!(p.category_pick.as_ref().map(|c| c.id.as_str()), Some("1469308723"));
         });

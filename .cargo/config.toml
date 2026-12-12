@@ -1,0 +1,4 @@
+# Van.Live: en Windows el runtime de C va dentro del .exe, para que funcione
+# en cualquier PC sin instalar el Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

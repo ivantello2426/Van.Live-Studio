@@ -149,7 +149,10 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             .when_some(level, |el, level| el.child(dot(level, cx)))
     };
     let (composition, composition_level) = match &s.gpu.renderer {
+        #[cfg(target_os = "macos")]
         Renderer::Metal { name, .. } => (format!("Metal · {name}"), Level::Ok),
+        #[cfg(not(target_os = "macos"))]
+        Renderer::Metal { name, .. } => (name.clone(), Level::Ok),
         Renderer::Pending => (tr("Sin componer todavía", "Not compositing yet").into(), Level::Ok),
         Renderer::Failed => (tr("Sin GPU: no se pudo crear el dispositivo Metal", "No GPU: could not create the Metal device").into(), Level::Bad),
     };

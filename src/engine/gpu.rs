@@ -4,6 +4,7 @@
 
 use crate::config::EncoderKind;
 use crate::i18n::tr;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState};
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,7 @@ impl GpuSampler {
                 (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
                 (_, u) => u,
             };
+            #[cfg(target_os = "macos")]
             objc2::rc::autoreleasepool(|_| {
                 let info = NSProcessInfo::processInfo();
                 self.thermal = match info.thermalState() {
@@ -99,8 +101,14 @@ impl GpuSampler {
 
 /// «Device Utilization %» de las estadísticas del acelerador (IOAccelerator).
 /// Con varias GPU se queda con la del compositor; si no la encuentra, la más usada.
+#[cfg(target_os = "macos")]
 fn device_utilization(registry_id: Option<u64>) -> Option<f32> {
     platform::iokit::accelerator_utilization(registry_id)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn device_utilization(_registry_id: Option<u64>) -> Option<f32> {
+    None
 }
 
 // ---------- Diagnóstico ----------
@@ -153,8 +161,8 @@ pub fn diagnose(
             )
             .into(),
             fix: tr(
-                "Reinicia Midulive y, si sigue igual, el Mac. En una máquina virtual, activa la aceleración gráfica (Metal).",
-                "Restart Midulive and, if it persists, the Mac. In a virtual machine, turn on graphics acceleration (Metal).",
+                "Reinicia Van.Live Studio y, si sigue igual, el Mac. En una máquina virtual, activa la aceleración gráfica (Metal).",
+                "Restart Van.Live Studio and, if it persists, the Mac. In a virtual machine, turn on graphics acceleration (Metal).",
             )
             .into(),
             action: None,
@@ -331,6 +339,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn lee_el_uso_de_gpu() {
         // En cualquier Mac con GPU hay un IOAccelerator con estadísticas.
         let u = device_utilization(None).expect("uso de GPU");

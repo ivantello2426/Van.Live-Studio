@@ -205,7 +205,7 @@ impl Twitch {
         self.on_chat_event(ChatEvent::Notice("viewer se ha suscrito con Prime".into()), cx);
         self.on_chat_event(ChatEvent::Clear(Some("troll".into())), cx);
         self.channel = Some(api::ChannelInfo {
-            title: "Programando Midulive".into(),
+            title: "Programando Van.Live Studio".into(),
             game_id: "1469308723".into(),
             game_name: "Software and Game Development".into(),
             broadcaster_language: "es".into(),
@@ -432,7 +432,10 @@ impl Twitch {
         if let Some(client) = self.client.take() {
             let (access, _) = client.tokens();
             let client_id = client.client_id.clone();
+            #[cfg(target_os = "macos")]
             ::platform::process::spawn_detached("twitch-revoke", move || api::revoke(&client_id, &access));
+            #[cfg(not(target_os = "macos"))]
+            let _ = std::thread::Builder::new().name("twitch-revoke".into()).spawn(move || api::revoke(&client_id, &access));
         }
         self.user = None;
         self.expired = false;
@@ -1147,8 +1150,8 @@ pub fn settings_block(twitch: &Entity<Twitch>, main: &Entity<MainView>, cx: &App
                 .rounded(theme.radius)
                 .bg(palette::accent().opacity(0.1))
                 .child(div().text_sm().child(tr(
-                    "Autoriza Midulive en la pestaña que se ha abierto en tu navegador.",
-                    "Authorize Midulive in the tab that opened in your browser.",
+                    "Autoriza Van.Live Studio en la pestaña que se ha abierto en tu navegador.",
+                    "Authorize Van.Live Studio in the tab that opened in your browser.",
                 )))
                 .child(
                     h_flex()

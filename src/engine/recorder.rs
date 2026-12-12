@@ -178,6 +178,7 @@ impl Recorder {
 const MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const SPACE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(target_os = "macos")]
 fn check_free_space(dir: &Path) -> std::io::Result<()> {
     let Ok(stats) = rustix::fs::statvfs(dir) else { return Ok(()) };
     let free = stats.f_bavail.saturating_mul(stats.f_frsize);
@@ -191,12 +192,17 @@ fn check_free_space(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
+fn check_free_space(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn unique_path(dir: &Path, ext: &str) -> PathBuf {
     let stamp = local_timestamp();
-    let mut path = dir.join(format!("Midulive {stamp}.{ext}"));
+    let mut path = dir.join(format!("Van.Live Studio {stamp}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("Midulive {stamp} ({n}).{ext}"));
+        path = dir.join(format!("Van.Live Studio {stamp} ({n}).{ext}"));
         n += 1;
     }
     path
@@ -906,7 +912,41 @@ fn sample_to_chunk(b: &mut Boxes<'_>, switches: &[u32]) {
     });
 }
 
-#[cfg(test)]
+// Windows usa el mismo contenedor desde su propio hilo de emisión.
+#[cfg(not(target_os = "macos"))]
+pub struct Mp4File {
+    pub path: PathBuf,
+    writer: Mp4Writer<BufWriter<File>>,
+    rebase: Rebase,
+    last_checkpoint: std::time::Instant,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Mp4File {
+    pub fn create(dir: &Path, info: &StreamInfo) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = unique_path(dir, "mp4");
+        let file = BufWriter::with_capacity(1 << 20, File::create(&path)?);
+        let writer = Mp4Writer::new(file, info)?;
+        Ok(Self { path, writer, rebase: Rebase::default(), last_checkpoint: std::time::Instant::now() })
+    }
+
+    pub fn push(&mut self, pkt: &MediaPacket) -> std::io::Result<()> {
+        self.rebase.feed(pkt, &mut self.writer)?;
+        if self.writer.checkpoint_due(self.last_checkpoint.elapsed()) {
+            self.last_checkpoint = std::time::Instant::now();
+            self.writer.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Escribe el índice final; sin esto sólo se abre hasta el último punto de control.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.writer.finish()
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use crate::engine::flv;

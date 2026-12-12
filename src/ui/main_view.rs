@@ -189,6 +189,7 @@ pub struct MainView {
     /// Cuentas atrás en marcha en el último tick: al terminar una cambia su botón.
     running_countdowns: Vec<u64>,
     /// Captura de los botones extra del ratón; se crea al asignar el primero.
+    #[cfg(target_os = "macos")]
     mouse_hook: Option<::platform::input::MouseButtonHook>,
     /// Ajustes → Ratón espera a que se pulse el botón que se va a asignar.
     pub mouse_learning: bool,
@@ -303,6 +304,7 @@ impl MainView {
             live_signal,
             audio_signal,
             running_countdowns: Vec::new(),
+            #[cfg(target_os = "macos")]
             mouse_hook: None,
             mouse_learning: false,
             scene_now: active_scene,
@@ -325,11 +327,17 @@ impl MainView {
         if !self.probing.swap(true, std::sync::atomic::Ordering::AcqRel) {
             let (engine, slot, probing) = (self.engine.clone(), self.device_probe.clone(), self.probing.clone());
             cx.background_spawn(async move {
+                #[cfg(target_os = "macos")]
                 objc2::rc::autoreleasepool(|_| {
                     // Sigue al micro elegido cuando se enchufa y vuelve al predeterminado si se desenchufa.
                     engine.check_audio_devices();
                     *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
                 });
+                #[cfg(not(target_os = "macos"))]
+                {
+                    engine.check_audio_devices();
+                    *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
+                }
                 probing.store(false, std::sync::atomic::Ordering::Release);
             })
             .detach();
@@ -402,6 +410,10 @@ impl MainView {
     /// Lienzos que se ven en el preview, en orden: el vertical sólo si está
     /// activado, y nunca ninguno.
     pub fn shown_canvases(&self) -> &'static [Canvas] {
+        // El modo estudio es del lienzo horizontal.
+        if self.engine.studio() {
+            return &[Canvas::Main];
+        }
         let hidden = &self.config.ui.hidden_canvases;
         if !self.config.vertical.enabled {
             return &[Canvas::Main];
@@ -431,6 +443,12 @@ impl MainView {
     /// el que se muestra pasa a ser el que se edita.
     pub fn toggle_canvas_shown(&mut self, canvas: Canvas, cx: &mut Context<Self>) {
         if !self.config.vertical.enabled {
+            if canvas == Canvas::Vertical {
+                self.config.ui.hidden_canvases.retain(|c| *c != Canvas::Vertical);
+                self.editing = Canvas::Vertical;
+                self.set_vertical_enabled(true, cx);
+                self.settings_changed(cx);
+            }
             return;
         }
         let shown = self.shown_canvases();
@@ -549,6 +567,39 @@ impl MainView {
         .detach();
     }
 
+    /// Cambia el lienzo (horizontal o vertical) de un destino. En pleno directo
+    /// el destino se pasa al momento al otro lienzo, sin cortar la emisión.
+    pub fn set_destination_canvas(&mut self, id: u64, canvas: Canvas, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dest) = self.config.destinations.iter_mut().find(|d| d.id == id) else { return };
+        if dest.canvas == canvas {
+            return;
+        }
+        dest.canvas = canvas;
+        let dest = dest.clone();
+        if self.engine.is_streaming() {
+            match self.engine.move_destination(&dest, &self.config) {
+                Ok(true) => window.push_notification(
+                    Notification::info(trf!(
+                        "{} ahora recibe el lienzo {}.",
+                        "{} now gets the {} canvas.",
+                        dest.name,
+                        canvas.label().to_lowercase()
+                    ))
+                    .title(tr("Lienzo cambiado en directo", "Canvas changed live")),
+                    cx,
+                ),
+                Ok(false) => {}
+                Err(error) => window.push_notification(
+                    Notification::error(format!("{error:#}"))
+                        .title(trf!("No se pudo emitir a {}", "Couldn't stream to {}", dest.name)),
+                    cx,
+                ),
+            }
+            self.stats = self.engine.stats();
+        }
+        self.settings_changed(cx);
+    }
+
     fn set_dest_flag(&mut self, id: u64, enabled: bool) {
         if let Some(dest) = self.config.destinations.iter_mut().find(|d| d.id == id) {
             dest.enabled = enabled && dest.is_configured();
@@ -640,6 +691,7 @@ impl MainView {
     /// otro id a la que se apaga y vuelve, y se reconoce por su UUID. Las de
     /// antes, sin UUID, lo toman de la pantalla que tienen si está conectada.
     /// No es una edición: no deja paso de deshacer.
+    #[cfg(target_os = "macos")]
     fn sync_displays(&mut self, cx: &mut Context<Self>) {
         let ids = ::platform::cg::active_displays();
         if ids == self.displays_seen {
@@ -660,6 +712,9 @@ impl MainView {
         self.dirty = true;
         cx.notify();
     }
+
+    #[cfg(not(target_os = "macos"))]
+    fn sync_displays(&mut self, _cx: &mut Context<Self>) {}
 
     // ----- deshacer, rehacer, copiar y pegar -----
 
@@ -815,9 +870,47 @@ impl MainView {
         }
     }
 
+    // ----- modo estudio -----
+
+    /// Modo estudio: la escena que se edita (vista previa) no sale en directo
+    /// hasta pulsar «Transición»; el programa se ve al lado.
+    pub fn studio(&self) -> bool {
+        self.engine.studio()
+    }
+
+    pub fn toggle_studio(&mut self, cx: &mut Context<Self>) {
+        let on = !self.engine.studio();
+        self.engine.set_studio(on);
+        self.drag = None;
+        if on {
+            self.editing = Canvas::Main;
+        } else {
+            // Al salir se queda en directo lo que ya estaba: se selecciona esa escena.
+            let live = self.engine.program_scene_id();
+            if self.config.active_scene != live && self.config.scenes.iter().any(|s| s.id == live) {
+                self.config.active_scene = live;
+                self.selected = None;
+                self.scene_changed(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Modo estudio: pasa la vista previa al directo.
+    pub fn studio_transition(&mut self, cx: &mut Context<Self>) {
+        self.engine.studio_transition();
+        cx.notify();
+    }
+
+    /// Nombre de la escena que está en directo.
+    pub fn program_scene_name(&self) -> SharedString {
+        let id = self.engine.program_scene_id();
+        self.config.scenes.iter().find(|s| s.id == id).map_or_else(|| "—".into(), |s| s.name.clone().into())
+    }
+
     // ----- escenas -----
 
-    fn select_scene(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn select_scene(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.config.active_scene != id {
             self.config.active_scene = id;
             self.selected = None;
@@ -948,6 +1041,7 @@ impl MainView {
 
     /// El tap se crea al asignar el primer botón (y entonces macOS pide el
     /// permiso de Accesibilidad); después sólo cambia qué botones captura.
+    #[cfg(target_os = "macos")]
     fn apply_mouse_buttons(&mut self, cx: &mut Context<Self>) {
         let wanted = self.mouse_learning || !self.config.mouse_buttons.is_empty();
         // En los tests no se toca el ratón del sistema.
@@ -970,6 +1064,9 @@ impl MainView {
             hook.set_learning(self.mouse_learning);
         }
     }
+
+    #[cfg(not(target_os = "macos"))]
+    fn apply_mouse_buttons(&mut self, _cx: &mut Context<Self>) {}
 
     /// Atajos ⌘1…⌘9.
     fn select_scene_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1418,31 +1515,42 @@ impl MainView {
         pages
     }
 
-    /// Abre `live_pages` en una ventana nueva de Helium.
+    /// Abre `live_pages` en el navegador (en macOS, ventana nueva de Helium).
     fn open_live_pages(&self, window: &mut Window, cx: &mut Context<Self>) {
         let pages = self.live_pages(cx);
         if pages.is_empty() {
             return;
         }
-        let mut open = std::process::Command::new("/usr/bin/open");
-        // `-n`: con Helium ya abierto, `open` ignoraría los argumentos; Helium los pasa a su instancia.
-        open.args(["-n", "-a", "Helium", "--args", "--new-window"]).args(pages);
-        let opened = cx.background_spawn(async move { open.output() });
-        cx.spawn_in(window, async move |this, cx| {
-            let error = match opened.await {
-                Ok(out) if out.status.success() => return,
-                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                Err(e) => e.to_string(),
-            };
-            this.update_in(cx, |_, window, cx| {
-                window.push_notification(
-                    Notification::error(error).title(tr("No se pudo abrir Helium", "Couldn't open Helium")),
-                    cx,
-                );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            for url in pages {
+                cx.open_url(&url);
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut open = std::process::Command::new("/usr/bin/open");
+            // `-n`: con Helium ya abierto, `open` ignoraría los argumentos; Helium los pasa a su instancia.
+            open.args(["-n", "-a", "Helium", "--args", "--new-window"]).args(pages);
+            let opened = cx.background_spawn(async move { open.output() });
+            cx.spawn_in(window, async move |this, cx| {
+                let error = match opened.await {
+                    Ok(out) if out.status.success() => return,
+                    Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                    Err(e) => e.to_string(),
+                };
+                this.update_in(cx, |_, window, cx| {
+                    window.push_notification(
+                        Notification::error(error).title(tr("No se pudo abrir Helium", "Couldn't open Helium")),
+                        cx,
+                    );
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     /// Lo que conviene revisar antes de emitir: micrófono silenciado o sin
@@ -1662,7 +1770,7 @@ impl Shell {
         self.close_state = CloseState::Confirming;
         let answer = window.prompt(
             PromptLevel::Warning,
-            tr("¿Quieres salir de Midulive?", "Quit Midulive?"),
+            tr("¿Quieres salir de Van.Live Studio?", "Quit Van.Live Studio?"),
             Some(detail),
             &[
                 PromptButton::cancel(tr("Cancelar", "Cancel")),
@@ -1788,7 +1896,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.close_state == CloseState::Stopping {
             return v_flex().size_full().bg(cx.theme().background).items_center().justify_center()
-                .child(tr("Cerrando Midulive…", "Closing Midulive…")).into_any_element();
+                .child(tr("Cerrando Van.Live Studio…", "Closing Van.Live Studio…")).into_any_element();
         }
         let main = &self.main;
         let top_style = StyleRefinement::default().w_full().h(px(TOP_HEIGHT)).flex_none();
@@ -1796,7 +1904,7 @@ impl Render for Shell {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .key_context("Midulive")
+            .key_context("VanLive")
             .track_focus(&self.focus)
             // Arrastre del borde superior del panel inferior: cambia su altura.
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DockResize>, _, cx| {
@@ -1841,7 +1949,19 @@ impl Render for Shell {
             .on_action(on(main, |m, _: &Scene7, _, cx| m.select_scene_index(6, cx)))
             .on_action(on(main, |m, _: &Scene8, _, cx| m.select_scene_index(7, cx)))
             .on_action(on(main, |m, _: &Scene9, _, cx| m.select_scene_index(8, cx)))
-            .child(AnyView::from(self.top.clone()).cached(top_style))
+            // En Windows no se cachea `TitleBar`: cachear omite `window_control_area`
+            // (minimizar, maximizar/restaurar, cerrar y arrastre de ventana) tras el primer frame.
+            .map(|el| {
+                #[cfg(target_os = "macos")]
+                {
+                    el.child(AnyView::from(self.top.clone()).cached(top_style))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = top_style;
+                    el.child(div().w_full().h(px(TOP_HEIGHT)).flex_none().child(self.top.clone()))
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -2009,7 +2129,8 @@ impl Render for TopBar {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().font_bold().text_sm().child("Midulive"))
+                    .child(img(crate::brand::LOGO_ASSET).debug_selector(|| "app-logo".into()).size(px(20.)).rounded(px(4.)))
+                    .child(div().font_bold().text_sm().child(crate::brand::APP_NAME))
                     .child(div().text_color(theme.muted_foreground).text_xs().child("/"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(m.config.active_scene().name.clone())),
             )
@@ -2024,12 +2145,9 @@ impl Render for TopBar {
                         el.child(badge(format!("REC  {}", format_clock(stats.record_secs)), palette::live()))
                     })
                     .map(|el| {
-                        if !m.config.vertical.enabled {
-                            return el.child(
-                                div().text_xs().text_color(theme.muted_foreground).child(format!("{cw}×{ch}")),
-                            );
-                        }
                         // Con dos lienzos: qué lienzos se ven en el preview (uno o los dos, nunca ninguno).
+                        // Si el vertical aún está desactivado, pulsar «Vertical» lo activa y lo muestra al instante.
+                        let vertical_on = m.config.vertical.enabled;
                         let shown = m.shown_canvases();
                         let segment = |canvas: Canvas| {
                             let (id, icon) = match canvas {
@@ -2037,9 +2155,11 @@ impl Render for TopBar {
                                 Canvas::Vertical => ("canvas-vertical", AppIcon::Smartphone),
                             };
                             let on_ = shown.contains(&canvas);
-                            let last = on_ && shown.len() == 1;
+                            let last = on_ && shown.len() == 1 && (vertical_on || canvas == Canvas::Main);
                             let name = canvas.label().to_lowercase();
-                            let tip: SharedString = if last {
+                            let tip: SharedString = if !vertical_on && canvas == Canvas::Vertical {
+                                tr("Activar y mostrar el lienzo vertical (9:16)", "Enable and show the vertical canvas (9:16)").into()
+                            } else if last {
                                 tr("Siempre se ve al menos un lienzo", "At least one canvas is always shown").into()
                             } else if on_ {
                                 trf!("Ocultar el lienzo {name} del preview", "Hide the {name} canvas from the preview").into()
@@ -2077,7 +2197,50 @@ impl Render for TopBar {
                                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                 .on_click(on(&main, move |m, _: &ClickEvent, _, cx| m.toggle_canvas_shown(canvas, cx)))
                         };
-                        el.child(own_clicks(
+                        let studio_on = m.studio();
+                        el.when(m.engine.studio_supported(), |el| {
+                            el.child(own_clicks(
+                                h_flex()
+                                    .id("studio-mode")
+                                    .debug_selector(|| "studio-mode".into())
+                                    .h(px(26.))
+                                    .px_2p5()
+                                    .gap_1p5()
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .text_xs()
+                                    .font_medium()
+                                    .cursor_pointer()
+                                    .map(|el| {
+                                        if studio_on {
+                                            el.bg(palette::accent()).border_color(palette::accent()).text_color(gpui_kit::white())
+                                        } else {
+                                            el.bg(theme.muted)
+                                                .border_color(theme.border)
+                                                .text_color(theme.muted_foreground)
+                                                .hover(|s| s.text_color(theme.foreground))
+                                        }
+                                    })
+                                    .child(lucide("panel-right").small())
+                                    .child(tr("Estudio", "Studio"))
+                                    .tooltip(move |window, cx| {
+                                        let tip = if studio_on {
+                                            tr("Salir del modo estudio", "Leave studio mode")
+                                        } else {
+                                            tr(
+                                                "Modo estudio: edita una vista previa y pásala al directo con «Transición»",
+                                                "Studio mode: edit a preview and send it live with “Transition”",
+                                            )
+                                        };
+                                        Tooltip::new(tip).build(window, cx)
+                                    })
+                                    .on_click(on(&main, |m, _: &ClickEvent, _, cx| m.toggle_studio(cx))),
+                            ))
+                        })
+                        .when(!vertical_on, |el| {
+                            el.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{cw}×{ch}")))
+                        })
+                        .child(own_clicks(
                             h_flex()
                                 .id("canvas-toggle")
                                 .flex_none()
@@ -2138,6 +2301,11 @@ struct PreviewView {
     main: Entity<MainView>,
     engine: Engine,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(not(target_os = "macos"))]
+    images: [Option<(u64, std::sync::Arc<RenderImage>)>; 2],
+    /// Modo estudio: imagen del programa ya subida a la GPU.
+    #[cfg(not(target_os = "macos"))]
+    program_image: Option<(u64, std::sync::Arc<RenderImage>)>,
     #[cfg(test)]
     renders: usize,
     _subs: [Subscription; 2],
@@ -2215,6 +2383,106 @@ fn paint_canvas_label(
     let _ = line.paint(point(x, top), line_height, TextAlign::Left, None, window, cx);
 }
 
+
+/// Modo estudio: la vista previa (editable) a la izquierda, «Transición» en
+/// medio y el programa (lo que sale en directo) a la derecha.
+#[allow(clippy::too_many_arguments)]
+fn studio_layout(
+    editor: impl IntoElement,
+    preview_name: SharedString,
+    program_name: SharedString,
+    canvas_size: (u32, u32),
+    #[cfg(not(target_os = "macos"))] program: Option<std::sync::Arc<RenderImage>>,
+    main: &Entity<MainView>,
+    foreground: Hsla,
+    muted: Hsla,
+) -> AnyElement {
+    let title = |prefix: SharedString, name: SharedString, live: bool| {
+        h_flex()
+            .h(px(24.))
+            .gap_1p5()
+            .text_sm()
+            .child(div().font_semibold().text_color(foreground).child(prefix))
+            .child(div().text_color(muted).truncate().child(name))
+            .when(live, |el| el.child(div().size(px(7.)).rounded_full().bg(palette::live())))
+    };
+    let transition = v_flex()
+        .id("studio-transition-column")
+        .flex_none()
+        .w(px(128.))
+        .h_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            h_flex()
+                .id("studio-transition")
+                .debug_selector(|| "studio-transition".into())
+                .w_full()
+                .h(px(34.))
+                .justify_center()
+                .gap_1p5()
+                .rounded(px(7.))
+                .bg(palette::accent())
+                .text_color(gpui_kit::white())
+                .text_sm()
+                .font_semibold()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .child(tr("Transición", "Transition"))
+                .child(Icon::new(IconName::ArrowRight).with_size(px(14.)))
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr("Pasar la vista previa al directo", "Send the preview live")).build(window, cx)
+                })
+                .on_click(on(main, |m, _: &ClickEvent, _, cx| m.studio_transition(cx))),
+        )
+        .child(div().text_xs().text_color(muted).text_center().child(tr(
+            "Edita a la izquierda; pulsa para emitirlo",
+            "Edit on the left; press to go live",
+        )));
+    #[cfg(not(target_os = "macos"))]
+    let program_view = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let rect = video_rect(bounds, canvas_size);
+            window.paint_quad(fill(rect, gpui::black()));
+            if let Some(img) = program.clone() {
+                let _ = window.paint_image(rect, rect, Corners::default(), img, 0, false);
+            }
+        },
+    )
+    .size_full();
+    #[cfg(target_os = "macos")]
+    let program_view = {
+        let _ = canvas_size;
+        div().size_full()
+    };
+    h_flex()
+        .size_full()
+        .gap_2()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(title(tr("Vista previa:", "Preview:").into(), preview_name, false))
+                .child(div().flex_1().min_h_0().child(editor)),
+        )
+        .child(transition)
+        .child(
+            v_flex()
+                .id("studio-program")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(title(tr("Programa:", "Program:").into(), program_name, true))
+                .child(div().flex_1().min_h_0().child(program_view)),
+        )
+        .into_any_element()
+}
+
 /// Rectángulo del vídeo dentro del contenedor (ajuste "contain").
 fn video_rect(container: Bounds<Pixels>, canvas: (u32, u32)) -> Bounds<Pixels> {
     let (cw, ch): (f32, f32) = (container.size.width.into(), container.size.height.into());
@@ -2265,6 +2533,10 @@ impl PreviewView {
             main,
             engine,
             bounds: Rc::new(Cell::new(None)),
+            #[cfg(not(target_os = "macos"))]
+            images: [None, None],
+            #[cfg(not(target_os = "macos"))]
+            program_image: None,
             #[cfg(test)]
             renders: 0,
             _subs,
@@ -2387,7 +2659,9 @@ impl PreviewView {
 }
 
 impl Render for PreviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        let _ = window;
         #[cfg(test)]
         {
             self.renders += 1;
@@ -2408,14 +2682,49 @@ impl Render for PreviewView {
             ((layout.x, layout.y, layout.w, layout.h), layout.crop, source.locked)
         });
         let empty = m.config.active_scene().sources.is_empty();
+        let studio = m.studio().then(|| (SharedString::from(m.config.active_scene().name.clone()), m.program_scene_name()));
         self.engine.preview_seen();
+        #[cfg(not(target_os = "macos"))]
+        let program_image = match studio.as_ref().and_then(|_| self.engine.program_frame()) {
+            Some(frame) => {
+                if self.program_image.as_ref().is_none_or(|(g, _)| *g != frame.generation)
+                    && let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, (*frame.pixels).clone())
+                {
+                    let img = std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                    if let Some((_, old)) = self.program_image.replace((frame.generation, img)) {
+                        let _ = window.drop_image(old);
+                    }
+                }
+                self.program_image.as_ref().map(|(_, img)| img.clone())
+            }
+            None => None,
+        };
         let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> =
             canvases.iter().filter_map(|(c, _)| Some((*c, self.engine.preview_frame(*c)?))).collect();
+        #[cfg(not(target_os = "macos"))]
+        let render_images: ArrayVec<(Canvas, std::sync::Arc<RenderImage>), 2> = frames
+            .iter()
+            .filter_map(|(c, frame)| {
+                let slot_idx = match c {
+                    Canvas::Main => 0,
+                    Canvas::Vertical => 1,
+                };
+                if self.images[slot_idx].as_ref().is_none_or(|(g, _)| *g != frame.generation) {
+                    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, (*frame.pixels).clone())?;
+                    let img = std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                    if let Some((_, old)) = self.images[slot_idx].replace((frame.generation, img)) {
+                        let _ = window.drop_image(old);
+                    }
+                }
+                Some((*c, self.images[slot_idx].as_ref()?.1.clone()))
+            })
+            .collect();
         let hide_chat = self.hide_chat_buttons(cx);
         let twitch_marks = self.twitch_marks(cx);
         let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
 
+        let main = self.main.clone();
         let engine = self.engine.clone();
         let bounds_cell = self.bounds.clone();
         let accent = palette::accent();
@@ -2456,8 +2765,8 @@ impl Render for PreviewView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.main.update(cx, |m, cx| m.preview_mouse_up(cx))),
             )
-            .child(
-                div()
+            .child({
+                let editor = div()
                     .relative()
                     .size_full()
                     .child({
@@ -2475,9 +2784,16 @@ impl Render for PreviewView {
                                 rects
                             },
                             move |_, rects, window, cx| {
+                                #[cfg(target_os = "macos")]
                                 for (canvas, rect) in &rects {
                                     if let Some((_, frame)) = frames.iter().find(|(c, _)| c == canvas) {
                                         window.paint_surface(*rect, frame.0.clone());
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                for (canvas, rect) in &rects {
+                                    if let Some((_, img)) = render_images.iter().find(|(c, _)| c == canvas) {
+                                        let _ = window.paint_image(*rect, *rect, Corners::default(), img.clone(), 0, false);
                                     }
                                 }
                                 if rects.len() > 1 {
@@ -2558,8 +2874,22 @@ impl Render for PreviewView {
                         .size_full(),
                     )
                     .children(twitch_marks)
-                    .children(hide_chat),
-            )
+                    .children(hide_chat);
+                match studio {
+                    Some((preview_name, program_name)) => studio_layout(
+                        editor,
+                        preview_name,
+                        program_name,
+                        canvas_size,
+                        #[cfg(not(target_os = "macos"))]
+                        program_image,
+                        &main,
+                        foreground,
+                        muted,
+                    ),
+                    None => editor.into_any_element(),
+                }
+            })
     }
 }
 
@@ -3034,8 +3364,8 @@ pub fn preflight_problems(config: &Config, mic_live: bool, health: &[(u64, Frame
     } else if audio.mic_enabled && !mic_live {
         problems.push(
             tr(
-                "El micrófono no recibe señal: revisa que esté conectado y que Midulive tenga permiso.",
-                "The microphone has no signal: check that it's connected and that Midulive has permission.",
+                "El micrófono no recibe señal: revisa que esté conectado y que Van.Live Studio tenga permiso.",
+                "The microphone has no signal: check that it's connected and that Van.Live Studio has permission.",
             )
             .into(),
         );
@@ -3575,8 +3905,8 @@ impl Dock {
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(tr(
-                        "Todo lo que suena en el Mac (excepto Midulive)",
-                        "Everything playing on the Mac (except Midulive)",
+                        "Todo lo que suena en el Mac (excepto Van.Live Studio)",
+                        "Everything playing on the Mac (except Van.Live Studio)",
                     ))
                     .into_any_element(),
                 audio.system_enabled,
@@ -3596,8 +3926,44 @@ impl Dock {
                     .gap_1p5()
                     .px_3()
                     .py_2()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(tr("Salida (máster)", "Output (master)")))
-                    .child(self.meter(4, true, cx)),
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(tr("Salida (máster)", "Output (master)")))
+                            .when(m.engine.monitor_supported(), |el| {
+                                let on_ = audio.monitor;
+                                el.child(
+                                    Button::new("monitor-toggle")
+                                        .xsmall()
+                                        .map(|b| if on_ { b.outline() } else { b.ghost() })
+                                        .icon(AppIcon::Volume.icon())
+                                        .label(tr("Escuchar", "Monitor"))
+                                        .when(on_, |b| b.text_color(palette::accent()))
+                                        .tooltip(if on_ {
+                                            tr("Dejar de escuchar los vídeos en este equipo", "Stop monitoring videos on this computer")
+                                        } else {
+                                            tr(
+                                                "Escuchar en este equipo el audio de los vídeos que salen en directo \
+                                                 (como «Monitorizar y emitir» de OBS)",
+                                                "Hear the audio of the videos going live on this computer \
+                                                 (like OBS “Monitor and Output”)",
+                                            )
+                                        })
+                                        .on_click(on(main, |m, _: &ClickEvent, _, cx| {
+                                            m.config.audio.monitor = !m.config.audio.monitor;
+                                            m.audio_changed(cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(self.meter(4, true, cx))
+                    // El audio del sistema capta lo que suena en los altavoces: se oiría dos veces en el directo.
+                    .when(m.engine.monitor_supported() && audio.monitor && audio.system_enabled && !audio.system_muted, |el| {
+                        el.child(div().text_xs().text_color(palette::warn()).child(tr(
+                            "«Audio del sistema» también capta lo que escuchas y el vídeo saldría repetido: siléncialo mientras escuchas.",
+                            "“System audio” also captures what you hear, so the video would go out twice: mute it while monitoring.",
+                        )))
+                    }),
             );
         panel("Mezclador de audio", "Audio mixer", div(), body, cx)
     }

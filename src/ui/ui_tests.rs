@@ -768,6 +768,9 @@ fn resync_button_realigns_a_running_broadcast_twice(cx: &mut TestAppContext) {
     let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
     cx.update(|window, cx| frame(window, cx));
     assert!(cx.debug_bounds("resync-stream").is_none());
+    // En Windows el motor no compone imagen en las pruebas hasta que se le pide.
+    #[cfg(not(target_os = "macos"))]
+    main.read_with(&cx, |m, _| m.engine.start_rendering_for_tests());
     let recording = main.update(&mut cx, |m, _| {
         let path = m.engine.start_record(&m.config).unwrap();
         m.engine.start_stream(&m.config).unwrap();
@@ -900,4 +903,92 @@ fn chat_source_styles(cx: &mut TestAppContext) {
     }
     assert_eq!(feed(&cx).background, ChatBackground::Bubbles);
     main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
+/// Modo estudio: elegir otra escena sólo cambia la vista previa; el directo
+/// cambia al pulsar «Transición». Al salir sigue en directo lo que había.
+#[gpui_kit::test]
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+fn studio_mode_previews_before_going_live(cx: &mut TestAppContext) {
+    let mut config = test_config();
+    let mut second = config.scenes[0].clone();
+    second.id = 4242;
+    second.name = "Dos".into();
+    config.scenes.push(second);
+    let first = config.scenes[0].id;
+    config.active_scene = first;
+    let (handle, shell) = open_shell(cx, config);
+    let main = shell.read_with(cx, |s, _| s.main().clone());
+    let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(vcx.debug_bounds("studio-transition").is_none(), "sin modo estudio no hay botón de transición");
+    let bounds = vcx.debug_bounds("studio-mode").expect("botón «Estudio» en la barra superior");
+    vcx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+    vcx.update(|window, cx| frame(window, cx));
+    main.update(&mut vcx, |m, cx| {
+        assert!(m.studio());
+        assert_eq!(m.shown_canvases(), &[Canvas::Main]);
+        m.select_scene(4242, cx);
+        assert_eq!(m.engine.program_scene_id(), first, "la vista previa no sale en directo");
+    });
+    vcx.update(|window, cx| frame(window, cx));
+    let bounds = vcx.debug_bounds("studio-transition").expect("botón «Transición»");
+    vcx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+    main.update(&mut vcx, |m, cx| {
+        assert_eq!(m.engine.program_scene_id(), 4242, "«Transición» pasa la vista previa al directo");
+        m.select_scene(first, cx);
+        m.toggle_studio(cx);
+        assert!(!m.studio());
+        assert_eq!(m.config.active_scene, 4242, "al salir se selecciona la escena en directo");
+        assert_eq!(m.engine.program_scene_id(), 4242);
+    });
+    vcx.update(|window, cx| frame(window, cx));
+}
+
+/// El logo de Van.Live se ve en la barra superior y su imagen está en los assets.
+#[gpui_kit::test]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+fn top_bar_shows_the_app_logo(cx: &mut TestAppContext) {
+    let (handle, _main) = open(cx);
+    let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    let logo = vcx.debug_bounds("app-logo").expect("logo en la barra superior");
+    assert!(f32::from(logo.size.width) >= 16.);
+    let bytes = gpui_kit::AssetSource::load(&super::AppAssets, crate::brand::LOGO_ASSET).unwrap().expect("logo en los assets");
+    assert!(bytes.starts_with(b"\x89PNG"));
+}
+
+/// Cambiar el lienzo de un destino en pleno directo lo pasa al momento al otro
+/// codificador, sin cortar la emisión aunque sea el único destino.
+#[gpui_kit::test]
+#[cfg(not(target_os = "macos"))]
+fn destination_canvas_changes_while_live(cx: &mut TestAppContext) {
+    use crate::config::Destination;
+    let mut config = test_config();
+    config.vertical.enabled = true;
+    let mut dest = Destination::new(Platform::Facebook);
+    dest.enabled = true;
+    dest.key = "local".into();
+    dest.server = "rtmp://127.0.0.1:9/live".into();
+    dest.canvas = Canvas::Main;
+    let id = dest.id;
+    config.destinations = vec![dest];
+    let (handle, shell) = open_shell(cx, config);
+    let main = shell.read_with(cx, |s, _| s.main().clone());
+    main.update(cx, |m, _| m.engine.start_stream(&m.config).unwrap());
+    main.read_with(cx, |m, _| assert_eq!(m.engine.sending_canvas(id), Some(Canvas::Main)));
+    for canvas in [Canvas::Vertical, Canvas::Main] {
+        cx.update_window(handle, |_, window, cx| {
+            main.update(cx, |m, cx| m.set_destination_canvas(id, canvas, window, cx));
+        })
+        .unwrap();
+        main.read_with(cx, |m, _| {
+            assert!(m.engine.is_streaming(), "la emisión no se corta");
+            assert_eq!(m.engine.sending_canvas(id), Some(canvas), "el destino pasa al lienzo {canvas:?}");
+            assert_eq!(m.config.destinations[0].canvas, canvas);
+        });
+    }
+    main.update(cx, |m, _| {
+        m.engine.stop_stream();
+        m.engine.shutdown();
+    });
 }

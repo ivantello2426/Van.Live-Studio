@@ -1,0 +1,17 @@
+﻿Van.Live Studio
+===============
+
+Transmite en vivo a varias plataformas a la vez desde Windows: YouTube,
+Twitch, Kick, Facebook, Instagram, TikTok, X o cualquier servidor RTMP.
+
+Based on Midulive by midudev (https://github.com/midudev/midulive)
+
+Van.Live Studio es un fork de Midulive, creado por Miguel Ángel Durán (midudev).
+Todo el diseño, el motor y la interfaz parten de su trabajo. Van.Live Studio no es
+la versión oficial de Midulive ni está respaldado por su autor.
+
+Software libre bajo la GNU General Public License versión 3, con los términos
+adicionales de NOTICE.md. Se ofrece SIN NINGUNA GARANTÍA.
+
+Tu configuración (escenas, fuentes, destinos) se guarda en
+%APPDATA%\Van.Live y se conserva aunque desinstales el programa.

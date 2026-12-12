@@ -121,10 +121,17 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
                 this.update_in(cx, |m, window, cx| {
                     if !is_supported_video(&path) {
                         window.push_notification(
-                            Notification::warning(tr(
-                                "macOS sólo reproduce MP4, MOV y M4V. Convierte el archivo a uno de esos formatos.",
-                                "macOS only plays MP4, MOV and M4V. Convert the file to one of those formats.",
-                            ))
+                            Notification::warning(if cfg!(windows) {
+                                tr(
+                                    "Van.Live Studio reproduce MP4, MOV, MKV, WebM, AVI, WMV y TS. Convierte el archivo a uno de esos formatos.",
+                                    "Van.Live Studio plays MP4, MOV, MKV, WebM, AVI, WMV and TS. Convert the file to one of those formats.",
+                                )
+                            } else {
+                                tr(
+                                    "macOS sólo reproduce MP4, MOV y M4V. Convierte el archivo a uno de esos formatos.",
+                                    "macOS only plays MP4, MOV and M4V. Convert the file to one of those formats.",
+                                )
+                            })
                             .title(tr("Formato de vídeo no compatible", "Unsupported video format")),
                             cx,
                         );
@@ -143,8 +150,8 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
                 devices::request_screen_permission();
                 window.push_notification(
                     Notification::warning(tr(
-                        "Activa Midulive en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema, y vuelve a abrir la app.",
-                        "Turn on Midulive in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app.",
+                        "Activa Van.Live Studio en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema, y vuelve a abrir la app.",
+                        "Turn on Van.Live Studio in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app.",
                     ))
                     .title(tr("Falta el permiso de grabación de pantalla", "Screen recording permission missing"))
                     .autohide(false),
@@ -171,10 +178,14 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
     }
 }
 
-/// Contenedores que AVFoundation sabe abrir.
+/// Contenedores que sabe abrir el sistema: AVFoundation en macOS y Media
+/// Foundation en Windows (que además abre MKV, WebM, AVI, WMV y MPEG-TS).
 fn is_supported_video(path: &std::path::Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2")
+    let common = matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2");
+    common
+        || (cfg!(windows)
+            && matches!(ext.as_str(), "mkv" | "webm" | "avi" | "wmv" | "asf" | "ts" | "m2ts" | "mts"))
 }
 
 /// Una pantalla tal y como se ofrece para elegirla.
@@ -1975,6 +1986,15 @@ pub fn edit_source(m: &mut MainView, id: u64, window: &mut Window, cx: &mut Cont
 #[cfg(test)]
 mod tests {
     use super::{DisplayInfo, HashMap, label_screens};
+
+    #[test]
+    fn video_formats_per_platform() {
+        let ok = |name: &str| super::is_supported_video(std::path::Path::new(name));
+        assert!(ok("clip.MP4") && ok("clip.mov"));
+        assert_eq!(ok("peli.mkv"), cfg!(windows), "MKV sólo con Media Foundation");
+        assert_eq!(ok("peli.webm"), cfg!(windows));
+        assert!(!ok("foto.png") && !ok("sin_extension"));
+    }
 
     fn display(id: u32, width: u32, height: u32) -> DisplayInfo {
         DisplayInfo { id, uuid: String::new(), width, height }

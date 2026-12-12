@@ -91,8 +91,15 @@ pub fn request(key: &str, canvases: &[CanvasInfo]) -> Result<Plan> {
 
 fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
     let cpu = sysctl_string("machdep.cpu.brand_string").unwrap_or_else(|| "Apple Silicon".into());
-    let total = sysctl_u64("hw.memsize").unwrap_or(0);
-    let free = sysctl_u64("vm.page_free_count").unwrap_or(0).saturating_mul(sysctl_u64("hw.pagesize").unwrap_or(16384));
+    #[cfg(target_os = "macos")]
+    let (total, free) = (
+        sysctl_u64("hw.memsize").unwrap_or(0),
+        sysctl_u64("vm.page_free_count").unwrap_or(0).saturating_mul(sysctl_u64("hw.pagesize").unwrap_or(16384)),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (total, free) = win::sys::memory().unwrap_or((0, 0));
+    let os_name = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+    #[cfg(target_os = "macos")]
     let (os_version_string, release) = objc2::rc::autoreleasepool(|_| {
         let info = objc2_foundation::NSProcessInfo::processInfo();
         let version = info.operatingSystemVersion();
@@ -104,6 +111,8 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
         };
         (info.operatingSystemVersionString().to_string(), release)
     });
+    #[cfg(not(target_os = "macos"))]
+    let (os_version_string, release) = ("Windows".to_string(), "Windows");
     json!({
         "service": "IVS",
         "schema_version": "2025-01-25",
@@ -124,7 +133,7 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
             "gaming_features": null,
             "system": {
                 "version": os_version_string,
-                "name": "macOS",
+                "name": os_name,
                 "build": 0,
                 "release": release,
                 "revision": "",
@@ -352,12 +361,27 @@ fn with_config_id(key: &str, user_key: &str, config_id: &str) -> String {
     if params.is_empty() { base.to_string() } else { format!("{base}?{}", params.join("&")) }
 }
 
+#[cfg(target_os = "macos")]
 fn sysctl_string(name: &str) -> Option<String> {
     platform::process::sysctl_string(name)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn sysctl_string(_name: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
 fn sysctl_u64(name: &str) -> Option<u64> {
     platform::process::sysctl_u64(name)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sysctl_u64(name: &str) -> Option<u64> {
+    if name == "hw.logicalcpu" || name == "hw.physicalcpu" {
+        return std::thread::available_parallelism().ok().map(|n| n.get() as u64);
+    }
+    None
 }
 
 // ---------- Intercalado ----------

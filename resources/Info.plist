@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Midulive</string>
+	<string>Van.Live Studio</string>
 	<key>CFBundleDisplayName</key>
-	<string>Midulive</string>
+	<string>Van.Live Studio</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.midu.midulive</string>
+	<string>live.van.vanlive</string>
 	<key>CFBundleExecutable</key>
 	<string>midulive</string>
 	<key>CFBundleIconFile</key>
