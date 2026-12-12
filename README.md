@@ -20,6 +20,14 @@
 > para llevarlo a Windows y añadir algunas funciones. No es la versión oficial de Midulive ni está
 > respaldado por su autor: los errores de este fork son nuestros, no suyos.
 
+<p align="center">
+  <img src="docs/img/windows-app.png" alt="Van.Live Studio en Windows: escena con una cámara web, mezclador de audio y destinos de emisión" width="900">
+</p>
+
+<p align="center">
+  <a href="https://github.com/ivantello2426/Van.Live-Studio/releases/latest"><b>⬇ Descargar el instalador para Windows</b></a>
+</p>
+
 ## Créditos
 
 - **Autor principal:** [Miguel Ángel Durán (midudev)](https://github.com/midudev), creador de
