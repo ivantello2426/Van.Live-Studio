@@ -1017,6 +1017,111 @@ pub fn lower_third_picture_rect(image: (u32, u32), canvas: (u32, u32)) -> Rect {
     (x, (bottom - h).round(), w, h)
 }
 
+/// Un estilo de `LowerThird::PRESETS`: cambia el aspecto sobre la base.
+pub type LowerThirdPreset = fn(LowerThird) -> LowerThird;
+
+impl LowerThird {
+    /// Estilos listos para usar, con su nombre en español y en inglés.
+    pub const PRESETS: [(&'static str, &'static str, LowerThirdPreset); 12] = [
+        ("Clásico", "Classic", |base| base),
+        ("Corporativo", "Corporate", |base| LowerThird {
+            design: LowerThirdDesign::Blocks,
+            bg_rgb: 0x0F2A4A,
+            accent_rgb: 0x2563EB,
+            bg_opacity: 1.0,
+            ..base
+        }),
+        ("Claro", "Light", |base| LowerThird {
+            rgb: 0x1B1C22,
+            bg_rgb: 0xFFFFFF,
+            accent_rgb: 0x6D28D9,
+            bg_opacity: 0.96,
+            ..base
+        }),
+        ("Elegante", "Elegant", |base| LowerThird {
+            design: LowerThirdDesign::Frame,
+            font: CountdownFont::Serif,
+            rgb: 0xF8F1DC,
+            bg_rgb: 0x14110A,
+            accent_rgb: 0xD4AF37,
+            bg_opacity: 1.0,
+            animation: LowerThirdAnimation::Fade,
+            ..base
+        }),
+        ("Océano", "Ocean", |base| LowerThird {
+            design: LowerThirdDesign::Gradient,
+            bg_rgb: 0x0B2A5B,
+            accent_rgb: 0x0284C7,
+            bg_opacity: 1.0,
+            ..base
+        }),
+        ("Atardecer", "Sunset", |base| LowerThird {
+            design: LowerThirdDesign::Gradient,
+            bg_rgb: 0x86198F,
+            accent_rgb: 0xEA580C,
+            bg_opacity: 1.0,
+            ..base
+        }),
+        ("Gaming", "Gaming", |base| LowerThird {
+            design: LowerThirdDesign::Neon,
+            bg_rgb: 0x07120A,
+            accent_rgb: 0x39FF14,
+            ..base
+        }),
+        ("Ciberpunk", "Cyberpunk", |base| LowerThird {
+            design: LowerThirdDesign::Neon,
+            font: CountdownFont::Mono,
+            rgb: 0x7DF9FF,
+            bg_rgb: 0x14081F,
+            accent_rgb: 0xFF2BD6,
+            ..base
+        }),
+        ("Deportivo", "Sporty", |base| LowerThird {
+            design: LowerThirdDesign::Sport,
+            bg_rgb: 0x111827,
+            accent_rgb: 0xDC2626,
+            bg_opacity: 1.0,
+            ..base
+        }),
+        ("Cristal", "Glass", |base| LowerThird {
+            design: LowerThirdDesign::Glass,
+            bg_rgb: 0x0F172A,
+            accent_rgb: 0x22D3EE,
+            animation: LowerThirdAnimation::Fade,
+            ..base
+        }),
+        ("Divertido", "Playful", |base| LowerThird {
+            design: LowerThirdDesign::Pill,
+            font: CountdownFont::Rounded,
+            rgb: 0x3B1D5A,
+            bg_rgb: 0xFFE66D,
+            accent_rgb: 0xE11D48,
+            bg_opacity: 1.0,
+            ..base
+        }),
+        ("Última hora", "Breaking", |base| LowerThird {
+            design: LowerThirdDesign::News,
+            rgb: 0x111111,
+            bg_rgb: 0xFFFFFF,
+            accent_rgb: 0xC00000,
+            bg_opacity: 1.0,
+            ..base
+        }),
+    ];
+
+    /// El cintillo con un estilo de `PRESETS`. Conserva los textos y las imágenes.
+    pub fn with_preset(&self, preset: LowerThirdPreset) -> LowerThird {
+        preset(LowerThird {
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            logo: self.logo.clone(),
+            background: self.background.clone(),
+            text_start: self.text_start,
+            ..LowerThird::default()
+        })
+    }
+}
+
 /// Caja por defecto de un cintillo: en el tercio inferior. La cinta de noticias
 /// va pegada abajo, de lado a lado.
 pub fn lower_third_rect(design: LowerThirdDesign, (cw, ch): (u32, u32)) -> Rect {
@@ -2298,6 +2403,37 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lower_third_presets_are_distinct_readable_and_keep_the_content() {
+        let own = LowerThird {
+            title: "Ana".into(),
+            subtitle: "Host".into(),
+            logo: "logo.png".into(),
+            background: "fondo.png".into(),
+            text_start: 0.3,
+            ..LowerThird::default()
+        };
+        // Contraste entre dos colores según WCAG.
+        let light = |rgb: u32| {
+            let channel = |shift: u32| {
+                let v = ((rgb >> shift) & 0xFF) as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        let contrast = |a: u32, b: u32| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        let styles: Vec<_> = LowerThird::PRESETS.iter().map(|(name, _, preset)| (name, own.with_preset(*preset))).collect();
+        for (i, (name, style)) in styles.iter().enumerate() {
+            assert_eq!((&style.title, &style.subtitle, &style.logo), (&own.title, &own.subtitle, &own.logo), "{name}");
+            assert_eq!((&style.background, style.text_start), (&own.background, own.text_start), "{name}");
+            assert!(contrast(style.rgb, style.bg_rgb) >= 4.5, "{name}: el texto se lee sobre el fondo");
+            if style.design == LowerThirdDesign::Gradient {
+                assert!(contrast(style.rgb, style.accent_rgb) >= 3.0, "{name}: y sobre el otro extremo");
+            }
+            assert!(styles[..i].iter().all(|(_, other)| other != style), "{name}: repetido");
+        }
+    }
 
     #[test]
     fn lower_third_pictures_keep_their_shape_inside_the_canvas() {

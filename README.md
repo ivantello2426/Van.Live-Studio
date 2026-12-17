@@ -64,7 +64,7 @@ para Windows con la misma interfaz:
   directo, como «Monitorizar y emitir» de OBS. El micrófono y el audio del sistema no se repiten, y se
   avisa si el audio del sistema lo captaría dos veces.
 - **Cintillos** (Windows): rótulos con nombre y cargo o cinta de noticias, en 11 diseños animados, con
-  tu logo o tu propia imagen de fondo (PNG o JPG).
+  12 estilos listos para usar, paleta de colores y tu logo o tu propia imagen de fondo (PNG o JPG).
 - **Facebook Live** como destino.
 
 ### Correcciones

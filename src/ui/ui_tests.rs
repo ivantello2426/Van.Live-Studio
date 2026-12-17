@@ -940,6 +940,59 @@ fn lower_third_designs(cx: &mut TestAppContext) {
     main.update(&mut cx, |m, _| m.engine.shutdown());
 }
 
+/// Los estilos listos cambian el aspecto sin tocar el texto, y la paleta cambia
+/// sólo el color elegido.
+#[gpui_kit::test]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+fn lower_third_presets_and_colors(cx: &mut TestAppContext) {
+    use crate::config::{LowerThird, lower_third_rect};
+    let (handle, main) = open(cx);
+    let id = cx
+        .update_window(handle, |_, window, cx| {
+            main.update(cx, |m, cx| dialogs::add_source(m, dialogs::NewSource::LowerThird, window, cx));
+            frame(window, cx);
+            main.read(cx).selected.expect("queda seleccionada")
+        })
+        .unwrap();
+    let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    let click = |cx: &mut gpui_kit::VisualTestContext, selector: String| {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| frame(window, cx));
+    };
+    let state = |cx: &gpui_kit::VisualTestContext| {
+        main.read_with(cx, |m, _| {
+            let source = m.source(id).unwrap();
+            let SourceKind::LowerThird(style) = &source.kind else { panic!("{:?}", source.kind) };
+            (style.clone(), source.rect(), m.config.canvas_size(crate::config::Canvas::Main))
+        })
+    };
+    let row = cx.debug_bounds("lower-third-presets").expect("estilos");
+    let base = LowerThird::default();
+    for (i, (name, _, preset)) in LowerThird::PRESETS.into_iter().enumerate().rev() {
+        let selector: &'static str = Box::leak(format!("lower-third-preset-{i}").into_boxed_str());
+        assert!(cx.debug_bounds(selector).expect(selector).right() <= row.right(), "{name} cabe en el diálogo");
+        click(&mut cx, selector.into());
+        let (style, rect, canvas) = state(&cx);
+        assert_eq!(style, base.with_preset(preset), "{name}");
+        assert_eq!(rect, lower_third_rect(style.design, canvas), "{name}");
+    }
+    // La paleta vuelca todos los campos: si alguno se hubiera quedado con el
+    // valor de otro estilo, se notaría aquí.
+    let preset = LowerThird::PRESETS[4].2;
+    click(&mut cx, "lower-third-preset-4".into());
+    click(&mut cx, "lower-third-color-accent".into());
+    click(&mut cx, "color-option-EF4444".into());
+    let expected = LowerThird { accent_rgb: 0xEF4444, ..base.with_preset(preset) };
+    assert_eq!(state(&cx).0, expected);
+    // Sigue abierta para probar otro color.
+    click(&mut cx, "color-option-000000".into());
+    assert_eq!(state(&cx).0, LowerThird { accent_rgb: 0, ..expected });
+    main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
 /// Un cintillo con imagen propia: se elige el archivo, la caja toma sus
 /// proporciones y un archivo que no es una imagen no cambia nada.
 #[gpui_kit::test]

@@ -5,7 +5,7 @@ use super::{AppIcon, palette, parse_hex_color};
 use crate::config::{
     BROWSER_FPS, BrowserSource, COUNTDOWN_MAX_SECS, Canvas, ChatBackground, ChatFeed, ChatPlatforms, ChatPreset, Countdown,
     CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, Mask, Platform, SourceKind,
-    LowerThird, LowerThirdAnimation, LowerThirdDesign, TwitchAlertStyle, lower_third_picture_rect, lower_third_rect,
+    LowerThird, LowerThirdAnimation, LowerThirdDesign, LowerThirdPreset, TwitchAlertStyle, lower_third_picture_rect, lower_third_rect,
     now_ms,
 };
 use crate::engine::devices::{self, DeviceInfo, DisplayInfo};
@@ -15,6 +15,7 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -481,11 +482,109 @@ impl AlertFields {
 struct LowerThirdFields {
     title: Entity<InputState>,
     subtitle: Entity<InputState>,
-    rgb: Entity<InputState>,
-    bg_rgb: Entity<InputState>,
-    accent_rgb: Entity<InputState>,
+    /// En el orden de `LowerThirdColor`.
+    colors: [ColorField; 3],
     bg_opacity: Entity<SliderState>,
     text_start: Entity<SliderState>,
+}
+
+/// Los colores de un cintillo.
+#[derive(Clone, Copy, PartialEq)]
+enum LowerThirdColor {
+    Text,
+    Accent,
+    Background,
+}
+
+impl LowerThirdColor {
+    const ALL: [LowerThirdColor; 3] = [LowerThirdColor::Text, LowerThirdColor::Accent, LowerThirdColor::Background];
+
+    fn value(self, style: &mut LowerThird) -> &mut u32 {
+        match self {
+            LowerThirdColor::Text => &mut style.rgb,
+            LowerThirdColor::Accent => &mut style.accent_rgb,
+            LowerThirdColor::Background => &mut style.bg_rgb,
+        }
+    }
+}
+
+/// Un color que se elige de una paleta, con controles o escribiendo `#RRGGBB`.
+struct ColorField {
+    hex: Entity<InputState>,
+    /// Tono (0–360), saturación y brillo (0–100).
+    hsl: [Entity<SliderState>; 3],
+}
+
+/// Colores de la paleta: neutros, vivos, oscuros y suaves.
+const PALETTE: [[u32; 10]; 4] = [
+    [0xFFFFFF, 0xE5E7EB, 0x9CA3AF, 0x4B5563, 0x1F2937, 0x14161D, 0x000000, 0x7C6CFF, 0xD4AF37, 0x8B5E3C],
+    [0xEF4444, 0xF97316, 0xFACC15, 0x84CC16, 0x22C55E, 0x14B8A6, 0x06B6D4, 0x3B82F6, 0x8B5CF6, 0xEC4899],
+    [0x7F1D1D, 0x7C2D12, 0x713F12, 0x365314, 0x14532D, 0x134E4A, 0x164E63, 0x1E3A8A, 0x4C1D95, 0x831843],
+    [0xFECACA, 0xFED7AA, 0xFEF08A, 0xD9F99D, 0xBBF7D0, 0x99F6E4, 0xA5F3FC, 0xBFDBFE, 0xDDD6FE, 0xFBCFE8],
+];
+
+/// Tono (0–360), saturación y brillo (0–100) de un color.
+fn rgb_to_hsl(value: u32) -> [f32; 3] {
+    let color: Hsla = rgb(value).into();
+    [(color.h * 360.).round(), (color.s * 100.).round(), (color.l * 100.).round()]
+}
+
+fn hsl_to_rgb([h, s, l]: [f32; 3]) -> u32 {
+    let color: Rgba = hsla(h / 360., s / 100., l / 100., 1.).into();
+    [color.r, color.g, color.b].into_iter().fold(0, |out, v| out << 8 | (v.clamp(0., 1.) * 255.).round() as u32)
+}
+
+impl ColorField {
+    fn hsl(&self, cx: &App) -> [f32; 3] {
+        self.hsl.each_ref().map(|s| s.read(cx).value().start())
+    }
+
+    /// Lleva los controles al color escrito, salvo que ya den ese mismo color
+    /// (un gris o un negro no dicen qué tono tenían).
+    fn sync(&self, window: &mut Window, cx: &mut App) {
+        let Some(value) = parse_hex_color(&self.hex.read(cx).value()) else { return };
+        if hsl_to_rgb(self.hsl(cx)) != value {
+            for (state, v) in self.hsl.iter().zip(rgb_to_hsl(value)) {
+                state.update(cx, |s, cx| s.set_value(v, window, cx));
+            }
+        }
+    }
+}
+
+/// Muestra del color que abre la paleta al pulsarla.
+#[derive(IntoElement)]
+struct ColorTrigger {
+    id: &'static str,
+    color: Option<Hsla>,
+    open: bool,
+}
+
+impl gpui_kit::component::Selectable for ColorTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for ColorTrigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (theme, id) = (cx.theme(), self.id);
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .size(px(28.))
+            .flex_none()
+            .cursor_pointer()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if self.open { theme.ring } else { theme.border })
+            .hover(|el| el.border_color(theme.ring))
+            .when_some(self.color, |el, c| el.bg(c))
+    }
 }
 
 /// Cuál de las dos imágenes de un cintillo se elige.
@@ -520,11 +619,9 @@ impl LowerThirdFields {
     fn apply_to(&self, style: &mut LowerThird, cx: &App) {
         style.title = self.title.read(cx).value().to_string();
         style.subtitle = self.subtitle.read(cx).value().to_string();
-        for (state, value) in
-            [(&self.rgb, &mut style.rgb), (&self.bg_rgb, &mut style.bg_rgb), (&self.accent_rgb, &mut style.accent_rgb)]
-        {
-            if let Some(v) = parse_hex_color(&state.read(cx).value()) {
-                *value = v;
+        for (color, field) in LowerThirdColor::ALL.into_iter().zip(&self.colors) {
+            if let Some(v) = parse_hex_color(&field.hex.read(cx).value()) {
+                *color.value(style) = v;
             }
         }
         style.bg_opacity = self.bg_opacity.read(cx).value().start().clamp(0., 1.);
@@ -619,6 +716,21 @@ impl SourceEditor {
             }));
             slider
         });
+        let mut hsl = match &source.kind {
+            SourceKind::LowerThird(style) => Some(LowerThirdColor::ALL.map(|color| {
+                let values = rgb_to_hsl(*color.value(&mut style.clone()));
+                [(0, 360.), (1, 100.), (2, 100.)].map(|(i, max)| {
+                    let slider = cx.new(|_| SliderState::new().min(0.).max(max).step(1.).default_value(values[i]));
+                    subs.push(cx.subscribe_in(&slider, window, move |this: &mut Self, _, _: &SliderEvent, window, cx| {
+                        let Some(f) = &this.lower_third else { return };
+                        let value = hsl_to_rgb(f.colors[color as usize].hsl(cx));
+                        this.pick_lower_third_color(color, value, window, cx);
+                    }));
+                    slider
+                })
+            })),
+            _ => None,
+        };
         let mut text_start = match &source.kind {
             SourceKind::LowerThird(style) => Some(style.text_start),
             _ => None,
@@ -700,12 +812,17 @@ impl SourceEditor {
                 });
             }
             SourceKind::LowerThird(style) => {
-                lower_third = bg_opacity.take().zip(text_start.take()).map(|(bg_opacity, text_start)| LowerThirdFields {
+                let sliders = bg_opacity.take().zip(text_start.take()).zip(hsl.take());
+                lower_third = sliders.map(|((bg_opacity, text_start), hsl)| LowerThirdFields {
                     title: field(style.title.clone(), tr("Nombre", "Name"), cx),
                     subtitle: field(style.subtitle.clone(), tr("Detalle", "Detail"), cx),
-                    rgb: field(format!("#{:06X}", style.rgb), "#RRGGBB", cx),
-                    bg_rgb: field(format!("#{:06X}", style.bg_rgb), "#RRGGBB", cx),
-                    accent_rgb: field(format!("#{:06X}", style.accent_rgb), "#RRGGBB", cx),
+                    colors: {
+                        let mut hsl = hsl.into_iter();
+                        LowerThirdColor::ALL.map(|color| ColorField {
+                            hex: field(format!("#{:06X}", color.value(&mut style.clone())), "#RRGGBB", cx),
+                            hsl: hsl.next().expect("uno por color"),
+                        })
+                    },
                     bg_opacity,
                     text_start,
                 });
@@ -951,6 +1068,9 @@ impl SourceEditor {
         if recropped {
             self.reload_rect(window, cx);
         }
+        for field in self.lower_third.iter().flat_map(|f| &f.colors) {
+            field.sync(window, cx);
+        }
         cx.notify();
     }
 
@@ -1145,28 +1265,19 @@ impl SourceEditor {
 
     /// Cambia el diseño. La cinta de noticias y la imagen propia tienen otra
     /// forma: al pasar a ellas (o volver), la caja toma la de por defecto.
-    fn set_lower_third_design(&mut self, design: LowerThirdDesign, window: &mut Window, cx: &mut Context<Self>) {
-        let background = self
-            .main
-            .upgrade()
-            .and_then(|m| match &m.read(cx).source(self.source_id)?.kind {
-                SourceKind::LowerThird(style) if design == LowerThirdDesign::Picture && style.design != design => Some(style.background.clone()),
-                _ => None,
-            })
-            .filter(|path| !path.is_empty());
-        if let Some(path) = background {
-            // Su caja depende de la imagen, que se mide fuera del hilo de UI.
-            self.load_lower_third_image(LowerThirdImage::Background, path, window, cx);
-        }
+    fn restyle_lower_third(&mut self, edit: impl FnOnce(&mut LowerThird), window: &mut Window, cx: &mut Context<Self>) {
         let id = self.source_id;
-        self.main
+        let restyled = self
+            .main
             .update(cx, |m, cx| {
                 let sizes = [Canvas::Main, Canvas::Vertical].map(|canvas| m.config.canvas_size(canvas));
-                let Some(source) = m.source_mut(id) else { return };
-                let SourceKind::LowerThird(style) = &mut source.kind else { return };
+                let source = m.source_mut(id)?;
+                let SourceKind::LowerThird(style) = &mut source.kind else { return None };
+                let before = style.design;
+                edit(style);
+                let (design, restyled) = (style.design, style.clone());
                 let own_shape = |d| matches!(d, LowerThirdDesign::News | LowerThirdDesign::Picture);
-                let reshape = style.design != design && (own_shape(style.design) || own_shape(design));
-                style.design = design;
+                let reshape = before != design && (own_shape(before) || own_shape(design));
                 if reshape {
                     source.set_rect(lower_third_rect(design, sizes[0]));
                     if let Some(vertical) = &mut source.vertical {
@@ -1174,10 +1285,99 @@ impl SourceEditor {
                     }
                 }
                 m.scene_changed(cx);
+                Some((reshape, restyled))
             })
-            .ok();
+            .ok()
+            .flatten();
+        let Some((reshaped, style)) = restyled else { return };
+        if reshaped && style.design == LowerThirdDesign::Picture && !style.background.is_empty() {
+            // Su caja depende de la imagen, que se mide fuera del hilo de UI.
+            self.load_lower_third_image(LowerThirdImage::Background, style.background.clone(), window, cx);
+        }
         self.reload_rect(window, cx);
         cx.notify();
+    }
+
+    /// Aplica un estilo listo para usar y lo refleja en los campos.
+    fn set_lower_third_preset(&mut self, preset: LowerThirdPreset, window: &mut Window, cx: &mut Context<Self>) {
+        let mut styled = None;
+        self.restyle_lower_third(
+            |style| {
+                *style = style.with_preset(preset);
+                styled = Some(style.clone());
+            },
+            window,
+            cx,
+        );
+        let (Some(fields), Some(mut style)) = (&self.lower_third, styled) else { return };
+        for (color, field) in LowerThirdColor::ALL.into_iter().zip(&fields.colors) {
+            let value = format!("#{:06X}", color.value(&mut style));
+            field.hex.update(cx, |s, cx| s.set_value(value, window, cx));
+            field.sync(window, cx);
+        }
+        fields.bg_opacity.update(cx, |s, cx| s.set_value(style.bg_opacity, window, cx));
+    }
+
+    /// Pone un color elegido en la paleta o con los controles.
+    fn pick_lower_third_color(&mut self, color: LowerThirdColor, value: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.lower_third else { return };
+        fields.colors[color as usize].hex.update(cx, |s, cx| s.set_value(format!("#{value:06X}"), window, cx));
+        self.apply(window, cx);
+    }
+
+    /// Muestra que abre la paleta, junto al campo hexadecimal.
+    fn lower_third_color(&self, color: LowerThirdColor, field: &ColorField, cx: &Context<Self>) -> Div {
+        let value = parse_hex_color(&field.hex.read(cx).value());
+        let (editor, hsl) = (cx.entity().downgrade(), field.hsl.clone());
+        let id = match color {
+            LowerThirdColor::Text => "lower-third-color-text",
+            LowerThirdColor::Accent => "lower-third-color-accent",
+            LowerThirdColor::Background => "lower-third-color-background",
+        };
+        let popover = Popover::new((id, 1usize))
+            .trigger(ColorTrigger { id, color: value.map(|v| rgb(v).into()), open: false })
+            .content(move |_, _, cx| color_panel(color, value, &editor, &hsl, cx));
+        h_flex()
+            .gap_2()
+            .child(popover)
+            .child(Input::new(&field.hex))
+            .when(value.is_none(), |el| el.child(div().text_xs().text_color(palette::warn()).child(tr("Usa #RRGGBB", "Use #RRGGBB"))))
+    }
+
+    /// Botones de los estilos listos para usar, cada uno con sus colores.
+    fn lower_third_presets(&self, style: &LowerThird, cx: &Context<Self>) -> Div {
+        let (radius, ring, border) = (cx.theme().radius, cx.theme().ring, cx.theme().border);
+        let tiles = LowerThird::PRESETS.into_iter().enumerate().map(|(i, (es, en, preset))| {
+            let look = style.with_preset(preset);
+            let (bg, accent): (Hsla, Hsla) = (rgb(look.bg_rgb).into(), rgb(look.accent_rgb).into());
+            let framed = matches!(look.design, LowerThirdDesign::Neon | LowerThirdDesign::Frame);
+            let gradient = look.design == LowerThirdDesign::Gradient;
+            let tile = h_flex()
+                .h(px(26.))
+                .overflow_hidden()
+                .rounded(radius)
+                .border_1()
+                .border_color(if framed { accent } else { border })
+                .map(|el| match gradient {
+                    true => el.bg(linear_gradient(90., linear_color_stop(accent, 0.), linear_color_stop(bg, 1.))),
+                    false => el.bg(bg),
+                })
+                .when(!framed && !gradient, |el| el.child(div().w(px(5.)).h_full().flex_none().bg(accent)))
+                .child(div().flex_1().min_w_0().px_1().truncate().text_xs().text_center().text_color(rgb(look.rgb)).child(tr(es, en)));
+            div()
+                .id(("lower-third-preset", i))
+                .debug_selector(move || format!("lower-third-preset-{i}"))
+                .w(px(91.))
+                .p(px(1.))
+                .cursor_pointer()
+                .rounded(radius)
+                .border_1()
+                .border_color(if *style == look { ring } else { transparent_black() })
+                .hover(|el| el.border_color(ring))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_lower_third_preset(preset, window, cx)))
+                .child(tile)
+        });
+        h_flex().debug_selector(|| "lower-third-presets".into()).flex_wrap().gap_1().children(tiles)
     }
 
     /// Abre el selector de archivos para el logo o el fondo.
@@ -1284,7 +1484,7 @@ impl SourceEditor {
                 .outline()
                 .label(design.label())
                 .selected(design == style.design)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_lower_third_design(design, window, cx)));
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.restyle_lower_third(|style| style.design = design, window, cx)));
             div().debug_selector(move || format!("lower-third-{design:?}")).child(button)
         });
         let editor = cx.entity().downgrade();
@@ -1301,9 +1501,11 @@ impl SourceEditor {
             },
         );
         let mut rows = vec![
+            row(tr("Estilo", "Style"), self.lower_third_presets(style, cx), app),
             row(tr("Diseño", "Design"), h_flex().debug_selector(|| "lower-third-designs".into()).flex_wrap().gap_1().children(designs), app),
         ];
         let picture = style.design == LowerThirdDesign::Picture;
+        let [text, accent, background] = &f.colors;
         if picture {
             rows.push(self.lower_third_image_row(
                 LowerThirdImage::Background,
@@ -1328,16 +1530,16 @@ impl SourceEditor {
             row(if news { tr("Noticias", "News") } else { tr("Subtítulo", "Subtitle") }, Input::new(&f.subtitle), app),
             self.lower_third_image_row(LowerThirdImage::Logo, &style.logo, tr("PNG o JPG. Sale junto al texto.", "PNG or JPG. Shown next to the text."), cx),
             row(tr("Letra", "Font"), font, app),
-            color_row(tr("Texto", "Text"), &f.rgb, app),
+            row(tr("Color del texto", "Text color"), self.lower_third_color(LowerThirdColor::Text, text, cx), app),
         ]);
         // Con una imagen de fondo propia, estos colores no se ven.
         if !picture {
-            rows.push(color_row(tr("Acento", "Accent"), &f.accent_rgb, app));
+            rows.push(row(tr("Acento", "Accent"), self.lower_third_color(LowerThirdColor::Accent, accent, cx), app));
         }
         if style.design != LowerThirdDesign::Line && (!picture || style.background.is_empty()) {
             rows.push(row(
                 tr("Fondo", "Background"),
-                v_flex().gap_2().child(color_input(&f.bg_rgb, app)).child(
+                v_flex().gap_2().child(self.lower_third_color(LowerThirdColor::Background, background, cx)).child(
                     h_flex()
                         .gap_3()
                         .child(div().flex_1().child(Slider::new(&f.bg_opacity)))
@@ -2096,6 +2298,62 @@ fn color_input(state: &Entity<InputState>, cx: &App) -> Div {
         )
         .child(Input::new(state))
         .when(valid.is_none(), |el| el.child(div().text_xs().text_color(palette::warn()).child(tr("Usa #RRGGBB", "Use #RRGGBB"))))
+}
+
+/// Contenido de la paleta: colores listos y controles de tono, saturación y brillo.
+fn color_panel(
+    color: LowerThirdColor, value: Option<u32>, editor: &WeakEntity<SourceEditor>, hsl: &[Entity<SliderState>; 3], cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (border, ring, muted) = (theme.border, theme.ring, theme.muted_foreground);
+    let swatches = PALETTE.iter().enumerate().map(|(r, colors)| {
+        h_flex().gap_1().children(colors.iter().enumerate().map(move |(c, &option)| {
+            let editor = editor.clone();
+            div()
+                .id(("color-option", r * 10 + c))
+                .debug_selector(move || format!("color-option-{option:06X}"))
+                .size(px(22.))
+                .cursor_pointer()
+                .rounded(px(4.))
+                .border_2()
+                .border_color(if value == Some(option) { ring } else { border })
+                .hover(|el| el.border_color(ring))
+                .bg(rgb(option))
+                .on_click(move |_, window, cx| {
+                    editor.update(cx, |this, cx| this.pick_lower_third_color(color, option, window, cx)).ok();
+                })
+        }))
+    });
+    let [h, s, l] = hsl.each_ref().map(|state| state.read(cx).value().start());
+    let hue = h / 360.;
+    // Cada pista enseña a qué color lleva mover su control.
+    let sliders = [
+        (tr("Tono", "Hue"), (0..=6).map(|i| hsla(i as f32 / 6., 1., 0.5, 1.)).collect::<Vec<_>>()),
+        (tr("Saturación", "Saturation"), [0., 1.].map(|v| hsla(hue, v, l / 100., 1.)).to_vec()),
+        (tr("Brillo", "Lightness"), [0., 0.5, 1.].map(|v| hsla(hue, s / 100., v, 1.)).to_vec()),
+    ];
+    let sliders = sliders.into_iter().zip(hsl).map(|((label, stops), state)| {
+        let track = h_flex().absolute().left_0().right_0().h(px(10.)).rounded(px(5.)).overflow_hidden().children(
+            stops.windows(2).map(|w| {
+                div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(w[0], 0.), linear_color_stop(w[1], 1.)))
+            }),
+        );
+        h_flex().gap_2().child(div().w(px(68.)).flex_none().text_xs().text_color(muted).child(label)).child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .flex_1()
+                .h(px(24.))
+                .child(track)
+                .child(Slider::new(state).flex_1().bg(transparent_black())),
+        )
+    });
+    v_flex()
+        .w(px(256.))
+        .gap_3()
+        .child(v_flex().gap_1().children(swatches))
+        .child(v_flex().gap_1().children(sliders.collect::<Vec<_>>()))
 }
 
 fn color_row(label: &'static str, state: &Entity<InputState>, cx: &App) -> Div {
