@@ -863,13 +863,6 @@ impl MainView {
         cx.notify();
     }
 
-    pub fn save_now(&mut self) {
-        self.dirty = false;
-        if let Err(e) = self.config.save() {
-            log::warn!("No se pudo guardar la configuración: {e}");
-        }
-    }
-
     // ----- modo estudio -----
 
     /// Modo estudio: la escena que se edita (vista previa) no sale en directo
@@ -1734,7 +1727,9 @@ impl Shell {
             });
         });
         cx.on_app_quit(|shell, cx| {
-            let engine = shell.shutdown(cx);
+            let (engine, unsaved) = shell.shutdown(cx);
+            // Aquí la app ya termina: sólo se espera a lo que se haga en este hilo.
+            save_on_exit(unsaved);
             cx.background_spawn(async move { engine.wait_for_outputs() })
         })
         .detach();
@@ -1816,26 +1811,34 @@ impl Shell {
         .detach();
     }
 
-    fn shutdown(&mut self, cx: &mut Context<Self>) -> Engine {
+    /// Detiene todo y devuelve la configuración que queda por guardar, una sola vez.
+    fn shutdown(&mut self, cx: &mut Context<Self>) -> (Engine, Option<(Config, u64)>) {
+        let mut unsaved = None;
         if self.close_state != CloseState::Stopping {
             self.close_state = CloseState::Stopping;
             // Los tokens renovados en segundo plano, antes del último guardado.
             let (twitch, youtube) = self.main.read_with(cx, |m, _| (m.twitch.clone(), m.youtube.clone()));
             twitch.update(cx, |t, cx| t.sync_tokens(cx));
             youtube.update(cx, |y, cx| y.sync_tokens(cx));
-            self.main.update(cx, |m, _| {
-                m.save_now();
+            unsaved = self.main.update(cx, |m, _| {
+                m.dirty = false;
                 m.engine.shutdown();
+                Some((m.config.clone(), crate::config::next_save_seq()))
             });
         }
-        self.main.read(cx).engine.clone()
+        (self.main.read(cx).engine.clone(), unsaved)
     }
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.shutdown(cx);
+        let (engine, unsaved) = self.shutdown(cx);
         window.close_all_dialogs(cx);
         cx.notify();
-        let stopped = cx.background_spawn(async move { engine.wait_for_outputs() });
+        // Con el disco ocupado, guardar puede tardar segundos: mientras tanto la
+        // ventana enseña que se está cerrando en vez de quedarse congelada.
+        let stopped = cx.background_spawn(async move {
+            save_on_exit(unsaved);
+            engine.wait_for_outputs();
+        });
         window
             .spawn(cx, async move |cx| {
                 stopped.await;
@@ -3485,6 +3488,15 @@ fn relayout_countdown(source: &mut Source, before: &Countdown, after: &Countdown
     let (cx, cy) = (source.x + source.w / 2., source.y + source.h / 2.);
     source.set_rect(((cx - w / 2.).round(), (cy - h / 2.).round(), w, h));
     true
+}
+
+/// Último guardado, con lo que devolvió `Shell::shutdown`.
+fn save_on_exit(unsaved: Option<(Config, u64)>) {
+    if let Some((config, seq)) = unsaved
+        && let Err(e) = config.save_seq(seq)
+    {
+        log::warn!("No se pudo guardar la configuración: {e}");
+    }
 }
 
 /// Lo que ocupa una fuente «Texto» a su tamaño de letra. En macOS no se mide

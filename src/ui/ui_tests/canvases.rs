@@ -121,7 +121,7 @@ fn camera_properties_can_replace_a_disconnected_capture_device(cx: &mut TestAppC
     main.update(&mut cx, |m, _| {
         assert_eq!(m.source(id).unwrap(), expected);
         assert!(m.can_undo());
-        m.save_now();
+        m.config.save().unwrap();
         assert_eq!(crate::config::Config::load().active_scene().sources.iter().find(|s| s.id == id), Some(&expected));
         m.engine.shutdown();
     });

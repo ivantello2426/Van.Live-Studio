@@ -676,7 +676,8 @@ impl Engine {
             let settings = self.inner.audio_settings.lock().clone();
             if settings.mic_enabled {
                 let mut mic_guard = self.inner.mic_capture.lock();
-                if mic_guard.is_none() {
+                // La consulta va en otro hilo: no debe reabrir nada si ya se está cerrando.
+                if mic_guard.is_none() && self.inner.running.load(Ordering::Relaxed) {
                     if let Ok(cap) = WinAudioCapture::microphone(settings.mic_device.as_deref(), self.inner.mixer.mic.clone()) {
                         *mic_guard = Some(cap);
                     }
@@ -684,7 +685,7 @@ impl Engine {
             }
             if settings.system_enabled {
                 let mut sys_guard = self.inner.sys_capture.lock();
-                if sys_guard.is_none() {
+                if sys_guard.is_none() && self.inner.running.load(Ordering::Relaxed) {
                     if let Ok(cap) = WinAudioCapture::system_audio(self.inner.mixer.system.clone()) {
                         *sys_guard = Some(cap);
                     }

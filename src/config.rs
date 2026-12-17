@@ -2259,6 +2259,12 @@ impl Config {
         if latest.get(&path).is_some_and(|&done| seq < done) {
             return Ok(());
         }
+        // Confirmar la escritura puede tardar segundos con el disco ocupado: si
+        // el archivo ya está al día (lo normal al salir), no se toca.
+        if std::fs::read(&path).is_ok_and(|saved| saved == data) {
+            latest.insert(path, seq);
+            return Ok(());
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -2879,6 +2885,27 @@ mod countdown_tests {
     }
 
     #[core::prelude::v1::test]
+    fn saving_the_same_config_does_not_rewrite_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        use_test_dir(dir.path().to_path_buf());
+        let mut config = Config::default();
+        config.save().unwrap();
+        // Una fecha antigua delata si el archivo se vuelve a escribir.
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = std::fs::OpenOptions::new().write(true).open(Config::path()).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let modified = || std::fs::metadata(Config::path()).unwrap().modified().unwrap();
+        let untouched = modified();
+        config.save().unwrap();
+        assert_eq!(modified(), untouched, "sin cambios no se escribe");
+        config.scenes[0].name = "Otra".into();
+        config.save().unwrap();
+        assert_ne!(modified(), untouched);
+        assert_eq!(Config::load().scenes[0].name, "Otra");
+    }
+
+    #[test]
     fn save_seq_ignores_stale_background_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         use_test_dir(dir.path().to_path_buf());
