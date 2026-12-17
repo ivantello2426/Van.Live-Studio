@@ -3,9 +3,10 @@
 use super::main_view::{Devices, MainView};
 use super::{AppIcon, palette, parse_hex_color};
 use crate::config::{
-    BROWSER_FPS, BrowserSource, COUNTDOWN_MAX_SECS, ChatBackground, ChatFeed, ChatPlatforms, ChatPreset, Countdown,
+    BROWSER_FPS, BrowserSource, COUNTDOWN_MAX_SECS, Canvas, ChatBackground, ChatFeed, ChatPlatforms, ChatPreset, Countdown,
     CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, Mask, Platform, SourceKind,
-    TwitchAlertStyle, now_ms,
+    LowerThird, LowerThirdAnimation, LowerThirdDesign, TwitchAlertStyle, lower_third_picture_rect, lower_third_rect,
+    now_ms,
 };
 use crate::engine::devices::{self, DeviceInfo, DisplayInfo};
 use crate::i18n::tr;
@@ -41,6 +42,7 @@ pub enum NewSource {
     Chat,
     Browser,
     TwitchAlerts,
+    LowerThird,
 }
 
 /// Una opción del selector: título, detalle y la fuente que crearía.
@@ -76,6 +78,10 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
         NewSource::TwitchAlerts => {
             let kind = SourceKind::TwitchAlerts(TwitchAlertStyle::default());
             let id = m.add_source(tr("Alertas de Twitch", "Twitch alerts").into(), kind, cx);
+            edit_source(m, id, window, cx);
+        }
+        NewSource::LowerThird => {
+            let id = m.add_source(tr("Cintillo", "Lower third").into(), SourceKind::LowerThird(LowerThird::default()), cx);
             edit_source(m, id, window, cx);
         }
         // Se ve al elegir un mensaje en el panel de chat.
@@ -384,6 +390,7 @@ struct SourceEditor {
     cameras_task: Option<Task<()>>,
     chat: Option<ChatFields>,
     alerts: Option<AlertFields>,
+    lower_third: Option<LowerThirdFields>,
     /// Repinta el editor mientras está abierto para que el tiempo restante avance.
     _ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -470,6 +477,61 @@ impl AlertFields {
     }
 }
 
+/// Campos de la fuente «Cintillo» (el resto son botones y menús).
+struct LowerThirdFields {
+    title: Entity<InputState>,
+    subtitle: Entity<InputState>,
+    rgb: Entity<InputState>,
+    bg_rgb: Entity<InputState>,
+    accent_rgb: Entity<InputState>,
+    bg_opacity: Entity<SliderState>,
+    text_start: Entity<SliderState>,
+}
+
+/// Cuál de las dos imágenes de un cintillo se elige.
+#[derive(Clone, Copy, PartialEq)]
+enum LowerThirdImage {
+    Logo,
+    Background,
+}
+
+impl LowerThirdImage {
+    fn path(self, style: &mut LowerThird) -> &mut String {
+        match self {
+            LowerThirdImage::Logo => &mut style.logo,
+            LowerThirdImage::Background => &mut style.background,
+        }
+    }
+}
+
+/// Tamaño útil de una imagen para un cintillo; `None` si no se puede leer.
+fn lower_third_image_size(path: &str) -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    return crate::engine::picture::picture_size(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+impl LowerThirdFields {
+    /// Vuelca los campos; los colores inválidos no tocan el valor actual.
+    fn apply_to(&self, style: &mut LowerThird, cx: &App) {
+        style.title = self.title.read(cx).value().to_string();
+        style.subtitle = self.subtitle.read(cx).value().to_string();
+        for (state, value) in
+            [(&self.rgb, &mut style.rgb), (&self.bg_rgb, &mut style.bg_rgb), (&self.accent_rgb, &mut style.accent_rgb)]
+        {
+            if let Some(v) = parse_hex_color(&state.read(cx).value()) {
+                *value = v;
+            }
+        }
+        style.bg_opacity = self.bg_opacity.read(cx).value().start().clamp(0., 1.);
+        style.text_start = self.text_start.read(cx).value().start().clamp(0., 0.9);
+    }
+}
+
 /// Campos propios de la cuenta atrás (tamaño y color de letra usan los comunes).
 struct CountdownFields {
     /// Horas, minutos y segundos.
@@ -547,10 +609,22 @@ impl SourceEditor {
             SourceKind::Countdown(c) => Some(c.style.bg_opacity),
             SourceKind::ChatFeed(feed) => Some(feed.bg_opacity),
             SourceKind::TwitchAlerts(style) => Some(style.bg_opacity),
+            SourceKind::LowerThird(style) => Some(style.bg_opacity),
             _ => None,
         }
         .map(|value| {
             let slider = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01).default_value(value));
+            subs.push(cx.subscribe_in(&slider, window, |this: &mut Self, _, _: &SliderEvent, window, cx| {
+                this.apply(window, cx)
+            }));
+            slider
+        });
+        let mut text_start = match &source.kind {
+            SourceKind::LowerThird(style) => Some(style.text_start),
+            _ => None,
+        }
+        .map(|value| {
+            let slider = cx.new(|_| SliderState::new().min(0.).max(0.9).step(0.01).default_value(value));
             subs.push(cx.subscribe_in(&slider, window, |this: &mut Self, _, _: &SliderEvent, window, cx| {
                 this.apply(window, cx)
             }));
@@ -567,7 +641,7 @@ impl SourceEditor {
         };
         let name = field(source.name.clone(), tr("Nombre", "Name"), cx);
         let (mut text, mut font_size, mut color, mut path) = (None, None, None, None);
-        let (mut countdown, mut chat, mut alerts) = (None, None, None);
+        let (mut countdown, mut chat, mut alerts, mut lower_third) = (None, None, None, None);
         let effects = source.kind.supports_effects().then(|| {
             let fx = &source.effects;
             EffectsFields {
@@ -623,6 +697,17 @@ impl SourceEditor {
                     bg_rgb: field(format!("#{:06X}", style.bg_rgb), "#RRGGBB", cx),
                     bg_opacity,
                     duration: field(style.duration_secs.to_string(), "8", cx),
+                });
+            }
+            SourceKind::LowerThird(style) => {
+                lower_third = bg_opacity.take().zip(text_start.take()).map(|(bg_opacity, text_start)| LowerThirdFields {
+                    title: field(style.title.clone(), tr("Nombre", "Name"), cx),
+                    subtitle: field(style.subtitle.clone(), tr("Detalle", "Detail"), cx),
+                    rgb: field(format!("#{:06X}", style.rgb), "#RRGGBB", cx),
+                    bg_rgb: field(format!("#{:06X}", style.bg_rgb), "#RRGGBB", cx),
+                    accent_rgb: field(format!("#{:06X}", style.accent_rgb), "#RRGGBB", cx),
+                    bg_opacity,
+                    text_start,
                 });
             }
             _ => {}
@@ -717,6 +802,7 @@ impl SourceEditor {
             cameras_task: matches!(source.kind, SourceKind::Camera { .. }).then(|| Self::load_cameras(cx)),
             chat,
             alerts,
+            lower_third,
             _ticker: ticker,
             _subs: subs,
         }
@@ -755,6 +841,7 @@ impl SourceEditor {
         let id = self.source_id;
         let chat = self.chat.as_ref();
         let alerts = self.alerts.as_ref();
+        let lower_third = self.lower_third.as_ref();
         let recropped = self
             .main
             .update(cx, |m, cx| {
@@ -764,17 +851,6 @@ impl SourceEditor {
                         source.name = name.trim().to_string();
                     }
                     match &mut source.kind {
-                        SourceKind::Text { text: t, size, rgb } => {
-                            if let Some(text) = text {
-                                *t = text;
-                            }
-                            if let Some(v) = font_size.filter(|v| (4.0..=2000.0).contains(v)) {
-                                *size = v;
-                            }
-                            if let Some(c) = color {
-                                *rgb = c;
-                            }
-                        }
                         SourceKind::Color { rgb } => {
                             if let Some(c) = color {
                                 *rgb = c;
@@ -792,6 +868,11 @@ impl SourceEditor {
                         }
                         SourceKind::TwitchAlerts(style) => {
                             if let Some(fields) = alerts {
+                                fields.apply_to(style, cx);
+                            }
+                        }
+                        SourceKind::LowerThird(style) => {
+                            if let Some(fields) = lower_third {
                                 fields.apply_to(style, cx);
                             }
                         }
@@ -838,6 +919,19 @@ impl SourceEditor {
                     Some(input) => m.edit_countdown_silent(id, |c| input.apply_to(c)),
                     None => (false, false),
                 };
+                // Y cambiar un texto, la suya.
+                let resized = resized
+                    | m.edit_text_silent(id, |t, size, rgb| {
+                        if let Some(text) = text {
+                            *t = text;
+                        }
+                        if let Some(v) = font_size.filter(|v| (4.0..=2000.0).contains(v)) {
+                            *size = v;
+                        }
+                        if let Some(c) = color {
+                            *rgb = c;
+                        }
+                    });
                 let recropped = match crop.filter(|c| *c != current) {
                     Some(crop) => {
                         m.set_crop(id, crop, cx);
@@ -1033,6 +1127,234 @@ impl SourceEditor {
                 app,
             ),
         ]
+    }
+
+    /// Cambios de la fuente «Cintillo» que no pasan por un campo de texto.
+    fn update_lower_third(&mut self, edit: impl FnOnce(&mut LowerThird), cx: &mut Context<Self>) {
+        let id = self.source_id;
+        self.main
+            .update(cx, |m, cx| {
+                if let Some(SourceKind::LowerThird(style)) = m.source_mut(id).map(|s| &mut s.kind) {
+                    edit(style);
+                    m.scene_changed(cx);
+                }
+            })
+            .ok();
+        cx.notify();
+    }
+
+    /// Cambia el diseño. La cinta de noticias y la imagen propia tienen otra
+    /// forma: al pasar a ellas (o volver), la caja toma la de por defecto.
+    fn set_lower_third_design(&mut self, design: LowerThirdDesign, window: &mut Window, cx: &mut Context<Self>) {
+        let background = self
+            .main
+            .upgrade()
+            .and_then(|m| match &m.read(cx).source(self.source_id)?.kind {
+                SourceKind::LowerThird(style) if design == LowerThirdDesign::Picture && style.design != design => Some(style.background.clone()),
+                _ => None,
+            })
+            .filter(|path| !path.is_empty());
+        if let Some(path) = background {
+            // Su caja depende de la imagen, que se mide fuera del hilo de UI.
+            self.load_lower_third_image(LowerThirdImage::Background, path, window, cx);
+        }
+        let id = self.source_id;
+        self.main
+            .update(cx, |m, cx| {
+                let sizes = [Canvas::Main, Canvas::Vertical].map(|canvas| m.config.canvas_size(canvas));
+                let Some(source) = m.source_mut(id) else { return };
+                let SourceKind::LowerThird(style) = &mut source.kind else { return };
+                let own_shape = |d| matches!(d, LowerThirdDesign::News | LowerThirdDesign::Picture);
+                let reshape = style.design != design && (own_shape(style.design) || own_shape(design));
+                style.design = design;
+                if reshape {
+                    source.set_rect(lower_third_rect(design, sizes[0]));
+                    if let Some(vertical) = &mut source.vertical {
+                        (vertical.x, vertical.y, vertical.w, vertical.h) = lower_third_rect(design, sizes[1]);
+                    }
+                }
+                m.scene_changed(cx);
+            })
+            .ok();
+        self.reload_rect(window, cx);
+        cx.notify();
+    }
+
+    /// Abre el selector de archivos para el logo o el fondo.
+    fn pick_lower_third_image(&mut self, image: LowerThirdImage, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Elegir imagen", "Choose image").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| this.load_lower_third_image(image, path.to_string_lossy().into(), window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Comprueba que la imagen se puede leer y la pone. El fondo da además sus
+    /// proporciones a la caja, para que no salga deformado.
+    fn load_lower_third_image(&mut self, image: LowerThirdImage, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let measure = cx.background_spawn({
+            let path = path.clone();
+            async move { lower_third_image_size(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let size = measure.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(size) = size else {
+                    window.push_notification(
+                        Notification::warning(tr(
+                            "Usa un archivo PNG o JPG que no esté vacío.",
+                            "Use a PNG or JPG file that isn't empty.",
+                        ))
+                        .title(tr("No se puede abrir la imagen", "Can't open the image")),
+                        cx,
+                    );
+                    return;
+                };
+                let id = this.source_id;
+                this.main
+                    .update(cx, |m, cx| {
+                        let sizes = [Canvas::Main, Canvas::Vertical].map(|canvas| m.config.canvas_size(canvas));
+                        let Some(source) = m.source_mut(id) else { return };
+                        let SourceKind::LowerThird(style) = &mut source.kind else { return };
+                        *image.path(style) = path;
+                        if image == LowerThirdImage::Background && style.design == LowerThirdDesign::Picture {
+                            source.set_rect(lower_third_picture_rect(size, sizes[0]));
+                            if let Some(vertical) = &mut source.vertical {
+                                (vertical.x, vertical.y, vertical.w, vertical.h) = lower_third_picture_rect(size, sizes[1]);
+                            }
+                        }
+                        m.scene_changed(cx);
+                    })
+                    .ok();
+                this.reload_rect(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Nombre del archivo elegido y los botones para cambiarlo o quitarlo.
+    fn lower_third_image_row(&self, image: LowerThirdImage, path: &str, hint: &'static str, cx: &Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let (label, id) = match image {
+            LowerThirdImage::Logo => (tr("Logo o foto", "Logo or photo"), "lower-third-logo"),
+            LowerThirdImage::Background => (tr("Mi imagen", "My image"), "lower-third-background"),
+        };
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string());
+        let chosen = name.is_some();
+        let pick = Button::new(id)
+            .small()
+            .outline()
+            .label(if chosen { tr("Cambiar…", "Change…") } else { tr("Elegir…", "Choose…") })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_lower_third_image(image, window, cx)));
+        let clear = Button::new((id, 1usize)).small().ghost().label(tr("Quitar", "Remove")).on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.update_lower_third(|style| image.path(style).clear(), cx)),
+        );
+        row(
+            label,
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().debug_selector(move || id.into()).child(pick))
+                        .when(chosen, |el| el.child(div().debug_selector(move || format!("{id}-clear")).child(clear)))
+                        .when_some(name, |el, name| el.child(div().flex_1().min_w_0().truncate().text_xs().child(name))),
+                )
+                .child(div().text_xs().text_color(muted).child(hint)),
+            cx,
+        )
+    }
+
+    fn lower_third_rows(&self, style: &LowerThird, cx: &Context<Self>) -> Vec<Div> {
+        let Some(f) = &self.lower_third else { return Vec::new() };
+        let app: &App = cx;
+        let news = style.design == LowerThirdDesign::News;
+        let designs = LowerThirdDesign::ALL.into_iter().enumerate().map(|(i, design)| {
+            let button = Button::new(("lower-third-design", i))
+                .small()
+                .outline()
+                .label(design.label())
+                .selected(design == style.design)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_lower_third_design(design, window, cx)));
+            div().debug_selector(move || format!("lower-third-{design:?}")).child(button)
+        });
+        let editor = cx.entity().downgrade();
+        let font = picker("lower-third-font", CountdownFont::ALL.map(|v| (v.label(), v)).to_vec(), style.font, move |font, _, cx| {
+            editor.update(cx, |this, cx| this.update_lower_third(|style| style.font = font, cx)).ok();
+        });
+        let editor = cx.entity().downgrade();
+        let animation = picker(
+            "lower-third-animation",
+            LowerThirdAnimation::ALL.map(|v| (v.label(), v)).to_vec(),
+            style.animation,
+            move |animation, _, cx| {
+                editor.update(cx, |this, cx| this.update_lower_third(|style| style.animation = animation, cx)).ok();
+            },
+        );
+        let mut rows = vec![
+            row(tr("Diseño", "Design"), h_flex().debug_selector(|| "lower-third-designs".into()).flex_wrap().gap_1().children(designs), app),
+        ];
+        let picture = style.design == LowerThirdDesign::Picture;
+        if picture {
+            rows.push(self.lower_third_image_row(
+                LowerThirdImage::Background,
+                &style.background,
+                tr(
+                    "PNG (mejor con fondo transparente) o JPG. Si ya trae el texto, borra el título y el subtítulo.",
+                    "PNG (ideally with a transparent background) or JPG. If it already has text, clear the title and subtitle.",
+                ),
+                cx,
+            ));
+            rows.push(row(
+                tr("Inicio del texto", "Text start"),
+                h_flex()
+                    .gap_3()
+                    .child(div().flex_1().child(Slider::new(&f.text_start)))
+                    .child(div().w(px(40.)).text_xs().child(trf!("{:.0} %", "{:.0}%", style.text_start * 100.))),
+                app,
+            ));
+        }
+        rows.extend([
+            row(if news { tr("Etiqueta", "Label") } else { tr("Título", "Title") }, Input::new(&f.title), app),
+            row(if news { tr("Noticias", "News") } else { tr("Subtítulo", "Subtitle") }, Input::new(&f.subtitle), app),
+            self.lower_third_image_row(LowerThirdImage::Logo, &style.logo, tr("PNG o JPG. Sale junto al texto.", "PNG or JPG. Shown next to the text."), cx),
+            row(tr("Letra", "Font"), font, app),
+            color_row(tr("Texto", "Text"), &f.rgb, app),
+        ]);
+        // Con una imagen de fondo propia, estos colores no se ven.
+        if !picture {
+            rows.push(color_row(tr("Acento", "Accent"), &f.accent_rgb, app));
+        }
+        if style.design != LowerThirdDesign::Line && (!picture || style.background.is_empty()) {
+            rows.push(row(
+                tr("Fondo", "Background"),
+                v_flex().gap_2().child(color_input(&f.bg_rgb, app)).child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().child(Slider::new(&f.bg_opacity)))
+                        .child(div().w(px(40.)).text_xs().child(trf!("{:.0} %", "{:.0}%", style.bg_opacity * 100.))),
+                ),
+                app,
+            ));
+        }
+        rows.push(row(
+            tr("Animación", "Animation"),
+            v_flex().gap_1().items_start().child(animation).child(div().text_xs().text_color(app.theme().muted_foreground).child(tr(
+                "Entra y sale al pulsar el ojo en la lista de fuentes.",
+                "Plays in and out when you click the eye in the source list.",
+            ))),
+            app,
+        ));
+        rows
     }
 
     fn set_chat_preset(&mut self, preset: ChatPreset, window: &mut Window, cx: &mut Context<Self>) {
@@ -1830,6 +2152,10 @@ impl Render for SourceEditor {
             Some(SourceKind::TwitchAlerts(style)) => self.alert_rows(style, cx),
             _ => Vec::new(),
         };
+        let lower_third_rows = match kind {
+            Some(SourceKind::LowerThird(style)) => self.lower_third_rows(style, cx),
+            _ => Vec::new(),
+        };
         let effect_rows = current.as_ref().map(|s| self.effect_rows(&s.kind, &s.effects, cx)).unwrap_or_default();
         let device_row = match kind {
             Some(SourceKind::Camera { device_id }) => Some(self.camera_row(device_id, cx)),
@@ -1846,6 +2172,7 @@ impl Render for SourceEditor {
             .children(countdown_rows)
             .children(chat_rows)
             .children(alert_rows)
+            .children(lower_third_rows)
             .when_some(self.text.as_ref(), |el, text| el.child(row(tr("Texto", "Text"), Input::new(text), app)))
             .when(!is_countdown, |el| {
                 el.when_some(self.font_size.as_ref(), |el, size| el.child(row(tr("Tamaño (px)", "Size (px)"), Input::new(size), app)))

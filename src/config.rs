@@ -879,6 +879,156 @@ pub enum SourceKind {
     Browser(BrowserSource),
     /// Suscripciones y regalos de Twitch: sólo salen en la emisión de Twitch.
     TwitchAlerts(TwitchAlertStyle),
+    /// «Cintillo»: rótulo con nombre y cargo, o una cinta de noticias.
+    LowerThird(LowerThird),
+}
+
+/// Diseños de la fuente «Cintillo».
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LowerThirdDesign {
+    /// Franja de color a la izquierda y panel con las dos líneas.
+    #[default]
+    Bar,
+    /// Un bloque por línea, el segundo del color de acento.
+    Blocks,
+    /// Cápsula redondeada con la inicial en un círculo.
+    Pill,
+    /// Sin fondo: las dos líneas separadas por una raya.
+    Line,
+    /// Cinta a todo lo ancho: etiqueta fija y texto que se desplaza.
+    News,
+    /// Franjas inclinadas y nombre en mayúsculas.
+    Sport,
+    /// Panel redondeado que va del acento al fondo.
+    Gradient,
+    /// Borde luminoso sobre fondo oscuro.
+    Neon,
+    /// Desenfoca lo que tiene detrás.
+    Glass,
+    /// Un marco que se dibuja alrededor del texto.
+    Frame,
+    /// La imagen de `LowerThird::background` con el texto encima.
+    Picture,
+}
+
+impl LowerThirdDesign {
+    pub const ALL: [LowerThirdDesign; 11] = [
+        LowerThirdDesign::Bar,
+        LowerThirdDesign::Blocks,
+        LowerThirdDesign::Pill,
+        LowerThirdDesign::Line,
+        LowerThirdDesign::News,
+        LowerThirdDesign::Sport,
+        LowerThirdDesign::Gradient,
+        LowerThirdDesign::Neon,
+        LowerThirdDesign::Glass,
+        LowerThirdDesign::Frame,
+        LowerThirdDesign::Picture,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LowerThirdDesign::Bar => tr("Barra", "Bar"),
+            LowerThirdDesign::Blocks => tr("Bloques", "Blocks"),
+            LowerThirdDesign::Pill => tr("Cápsula", "Pill"),
+            LowerThirdDesign::Line => tr("Línea", "Line"),
+            LowerThirdDesign::News => tr("Noticias", "News"),
+            LowerThirdDesign::Sport => tr("Deportes", "Sports"),
+            LowerThirdDesign::Gradient => tr("Degradado", "Gradient"),
+            LowerThirdDesign::Neon => tr("Neón", "Neon"),
+            LowerThirdDesign::Glass => tr("Cristal", "Glass"),
+            LowerThirdDesign::Frame => tr("Marco", "Frame"),
+            LowerThirdDesign::Picture => tr("Mi imagen", "My image"),
+        }
+    }
+}
+
+/// Cómo entra y sale un cintillo al mostrarlo u ocultarlo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LowerThirdAnimation {
+    #[default]
+    Slide,
+    Fade,
+    None,
+}
+
+impl LowerThirdAnimation {
+    pub const ALL: [LowerThirdAnimation; 3] = [LowerThirdAnimation::Slide, LowerThirdAnimation::Fade, LowerThirdAnimation::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LowerThirdAnimation::Slide => tr("Deslizar", "Slide"),
+            LowerThirdAnimation::Fade => tr("Fundido", "Fade"),
+            LowerThirdAnimation::None => tr("Sin animación", "None"),
+        }
+    }
+}
+
+/// Fuente «Cintillo». El tamaño de letra sale del alto de la caja.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LowerThird {
+    pub design: LowerThirdDesign,
+    /// Nombre (en «Noticias», la etiqueta fija).
+    pub title: String,
+    /// Cargo o detalle (en «Noticias», el texto que se desplaza).
+    pub subtitle: String,
+    pub font: CountdownFont,
+    pub rgb: u32,
+    pub bg_rgb: u32,
+    pub accent_rgb: u32,
+    pub bg_opacity: f32,
+    pub animation: LowerThirdAnimation,
+    /// Archivo del logo o la foto (vacío = sin él).
+    pub logo: String,
+    /// Archivo de fondo del diseño «Mi imagen».
+    pub background: String,
+    /// Dónde empieza el texto en «Mi imagen», de 0 a 1 del ancho.
+    pub text_start: f32,
+}
+
+impl Default for LowerThird {
+    fn default() -> Self {
+        Self {
+            design: LowerThirdDesign::default(),
+            title: tr("Nombre y apellido", "Full name").into(),
+            subtitle: tr("Cargo o tema del directo", "Role or topic").into(),
+            font: CountdownFont::default(),
+            rgb: 0xFFFFFF,
+            bg_rgb: 0x14161D,
+            accent_rgb: 0x7C6CFF,
+            bg_opacity: 0.92,
+            animation: LowerThirdAnimation::default(),
+            logo: String::new(),
+            background: String::new(),
+            text_start: 0.08,
+        }
+    }
+}
+
+/// Caja de un cintillo con imagen de fondo propia: sus proporciones, en el
+/// tercio inferior.
+pub fn lower_third_picture_rect(image: (u32, u32), canvas: (u32, u32)) -> Rect {
+    let (x, y, _, h) = lower_third_rect(LowerThirdDesign::Picture, canvas);
+    let aspect = image.0.max(1) as f32 / image.1.max(1) as f32;
+    let h = h * 1.2;
+    let w = (h * aspect).min(canvas.0 as f32 - x * 2.0);
+    let (w, h, bottom) = (w.round(), (w / aspect).round().max(1.0), y + h / 1.2);
+    (x, (bottom - h).round(), w, h)
+}
+
+/// Caja por defecto de un cintillo: en el tercio inferior. La cinta de noticias
+/// va pegada abajo, de lado a lado.
+pub fn lower_third_rect(design: LowerThirdDesign, (cw, ch): (u32, u32)) -> Rect {
+    let (cw, ch) = (cw as f32, ch as f32);
+    let short = cw.min(ch);
+    if design == LowerThirdDesign::News {
+        let h = (short * 0.075).round();
+        return (0.0, ch - h, cw, h);
+    }
+    let (x, w) = if ch > cw { (cw * 0.05, cw * 0.9) } else { (cw * 0.05, cw * 0.5) };
+    let h = (short * 0.14).round();
+    (x.round(), (ch * 0.92 - h).round(), w.round(), h)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1281,6 +1431,7 @@ impl SourceKind {
                 | SourceKind::Chat(_)
                 | SourceKind::ChatFeed(_)
                 | SourceKind::TwitchAlerts(_)
+                | SourceKind::LowerThird(_)
         )
     }
 
@@ -1316,6 +1467,7 @@ impl SourceKind {
             SourceKind::ChatFeed(_) => "Chat",
             SourceKind::Browser(_) => tr("Navegador", "Browser"),
             SourceKind::TwitchAlerts(_) => tr("Alertas de Twitch", "Twitch alerts"),
+            SourceKind::LowerThird(_) => tr("Cintillo", "Lower third"),
         }
     }
 }
@@ -1591,6 +1743,7 @@ impl Source {
             SourceKind::Chat(_) => chat_rect(cw, ch),
             SourceKind::ChatFeed(_) => chat_feed_rect(cw, ch),
             SourceKind::TwitchAlerts(_) => twitch_alerts_rect(cw, ch),
+            SourceKind::LowerThird(l) => lower_third_rect(l.design, canvas),
             _ => (0.0, 0.0, cw, ch),
         };
         Self {
@@ -2145,6 +2298,34 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lower_third_pictures_keep_their_shape_inside_the_canvas() {
+        for canvas in [(1920, 1080), (1080, 1920)] {
+            for image in [(1200, 180), (400, 400), (4000, 50), (50, 4000)] {
+                let (x, y, w, h) = lower_third_picture_rect(image, canvas);
+                assert!(x >= 0.0 && y >= 0.0 && w >= 1.0 && h >= 1.0, "{image:?} en {canvas:?}");
+                assert!(x + w <= canvas.0 as f32 && y + h <= canvas.1 as f32, "{image:?} en {canvas:?}");
+                let expected = w * image.1 as f32 / image.0 as f32;
+                assert!((h - expected).abs() <= image.1 as f32 / image.0 as f32 + 1.0, "{image:?}: {w}×{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn lower_thirds_load_with_missing_fields_and_fit_the_canvas() {
+        let kind: SourceKind = serde_json::from_str(r#"{"LowerThird":{"title":"Ana","design":"News"}}"#).unwrap();
+        let SourceKind::LowerThird(l) = &kind else { panic!("{kind:?}") };
+        assert_eq!((l.title.as_str(), l.design), ("Ana", LowerThirdDesign::News));
+        assert_eq!(l.accent_rgb, LowerThird::default().accent_rgb);
+        assert!(!kind.supports_crop() && !kind.supports_effects());
+        for canvas in [(1920, 1080), (1080, 1920)] {
+            for design in LowerThirdDesign::ALL {
+                let (x, y, w, h) = lower_third_rect(design, canvas);
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= canvas.0 as f32 && y + h <= canvas.1 as f32, "{design:?} {canvas:?}");
+            }
+        }
+    }
 
     #[test]
     fn youtube_live_page_is_the_connected_channel() {

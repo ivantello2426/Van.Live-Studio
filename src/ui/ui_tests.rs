@@ -905,6 +905,106 @@ fn chat_source_styles(cx: &mut TestAppContext) {
     main.update(&mut cx, |m, _| m.engine.shutdown());
 }
 
+#[gpui_kit::test]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+fn lower_third_designs(cx: &mut TestAppContext) {
+    use crate::config::{LowerThird, LowerThirdDesign, lower_third_rect};
+    let (handle, main) = open(cx);
+    let id = cx
+        .update_window(handle, |_, window, cx| {
+            main.update(cx, |m, cx| dialogs::add_source(m, dialogs::NewSource::LowerThird, window, cx));
+            frame(window, cx);
+            main.read(cx).selected.expect("queda seleccionada")
+        })
+        .unwrap();
+    let state = |cx: &gpui_kit::VisualTestContext| {
+        main.read_with(cx, |m, _| {
+            let source = m.source(id).unwrap();
+            let SourceKind::LowerThird(style) = &source.kind else { panic!("{:?}", source.kind) };
+            (style.clone(), source.rect(), m.config.canvas_size(crate::config::Canvas::Main))
+        })
+    };
+    let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    let row = cx.debug_bounds("lower-third-designs").expect("diseños");
+    for design in LowerThirdDesign::ALL.into_iter().rev() {
+        let selector: &'static str = Box::leak(format!("lower-third-{design:?}").into_boxed_str());
+        let button = cx.debug_bounds(selector).expect(selector);
+        assert!(button.right() <= row.right(), "{design:?} cabe en el diálogo");
+        cx.simulate_click(button.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| frame(window, cx));
+        let (style, rect, canvas) = state(&cx);
+        assert_eq!(style, LowerThird { design, ..LowerThird::default() });
+        assert_eq!(rect, lower_third_rect(design, canvas), "{design:?}");
+    }
+    main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
+/// Un cintillo con imagen propia: se elige el archivo, la caja toma sus
+/// proporciones y un archivo que no es una imagen no cambia nada.
+#[gpui_kit::test]
+#[cfg(windows)]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+fn lower_third_with_own_image(cx: &mut TestAppContext) {
+    use crate::config::{LowerThirdDesign, lower_third_picture_rect, lower_third_rect};
+    let dir = std::env::temp_dir();
+    let good = dir.join(format!("vanlive-{}-fondo.png", std::process::id()));
+    let bad = dir.join(format!("vanlive-{}-roto.png", std::process::id()));
+    image::RgbaImage::from_pixel(600, 100, image::Rgba([10, 20, 200, 255])).save(&good).unwrap();
+    std::fs::write(&bad, "no es una imagen").unwrap();
+    let (handle, main) = open(cx);
+    let id = cx
+        .update_window(handle, |_, window, cx| {
+            main.update(cx, |m, cx| dialogs::add_source(m, dialogs::NewSource::LowerThird, window, cx));
+            frame(window, cx);
+            main.read(cx).selected.expect("queda seleccionada")
+        })
+        .unwrap();
+    let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    let click = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| frame(window, cx));
+    };
+    let pick = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str, path: &std::path::Path| {
+        click(cx, selector);
+        cx.simulate_path_prompt_response(|_| Some(vec![path.to_path_buf()]));
+        cx.run_until_parked();
+        cx.update(|window, cx| frame(window, cx));
+    };
+    let state = |cx: &gpui_kit::VisualTestContext| {
+        main.read_with(cx, |m, _| {
+            let source = m.source(id).unwrap();
+            let SourceKind::LowerThird(style) = &source.kind else { panic!("{:?}", source.kind) };
+            (style.clone(), source.rect(), m.config.canvas_size(crate::config::Canvas::Main))
+        })
+    };
+    let file = good.to_string_lossy().to_string();
+    assert!(cx.debug_bounds("lower-third-background").is_none(), "el fondo sólo se pide en «Mi imagen»");
+    click(&mut cx, "lower-third-Picture");
+    pick(&mut cx, "lower-third-background", &good);
+    pick(&mut cx, "lower-third-logo", &good);
+    let (style, rect, canvas) = state(&cx);
+    assert_eq!((&style.background, &style.logo), (&file, &file));
+    assert_eq!(rect, lower_third_picture_rect((600, 100), canvas));
+
+    pick(&mut cx, "lower-third-background", &bad);
+    assert_eq!(state(&cx).0, style, "un archivo roto no cambia nada");
+
+    // Al ir a otro diseño y volver, la caja sigue la forma de cada uno.
+    click(&mut cx, "lower-third-Bar");
+    assert_eq!(state(&cx).1, lower_third_rect(LowerThirdDesign::Bar, canvas));
+    click(&mut cx, "lower-third-Picture");
+    assert_eq!(state(&cx).1, rect);
+
+    click(&mut cx, "lower-third-logo-clear");
+    assert_eq!(state(&cx).0.logo, "");
+    main.update(&mut cx, |m, _| m.engine.shutdown());
+    let _ = std::fs::remove_file(&good);
+    let _ = std::fs::remove_file(&bad);
+}
+
 /// Modo estudio: elegir otra escena sólo cambia la vista previa; el directo
 /// cambia al pulsar «Transición». Al salir sigue en directo lo que había.
 #[gpui_kit::test]

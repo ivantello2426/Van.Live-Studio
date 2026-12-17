@@ -41,6 +41,7 @@ pub enum AppIcon {
     Camera,
     Image,
     Type,
+    Captions,
     Lock,
     Unlock,
     Volume,
@@ -80,6 +81,7 @@ impl AppIcon {
             AppIcon::Camera => "midulive/camera.svg",
             AppIcon::Image => "midulive/image.svg",
             AppIcon::Type => "midulive/type.svg",
+            AppIcon::Captions => "midulive/captions.svg",
             AppIcon::Lock => "midulive/lock.svg",
             AppIcon::Unlock => "midulive/unlock.svg",
             AppIcon::Volume => "midulive/volume.svg",
@@ -125,7 +127,7 @@ macro_rules! embedded_icons {
 }
 
 const ICONS: &[(&str, &[u8])] = embedded_icons![
-    "monitor", "window", "camera", "image", "type", "lock", "unlock", "volume", "volume-off", "mic-off",
+    "monitor", "window", "camera", "image", "type", "captions", "lock", "unlock", "volume", "volume-off", "mic-off",
     "radio", "record", "pencil", "layers", "timer", "play", "pause", "rotate-ccw",
     "film", "message-square", "messages-square", "send", "log-in", "wrench", "badge-check", "monitor-up", "blend", "smartphone",
     "megaphone", "gift", "users", "flame", "sparkles", "star", "twitch",

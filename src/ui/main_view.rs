@@ -1243,6 +1243,29 @@ impl MainView {
 
     // ----- cuenta atrás -----
 
+    /// Modifica una fuente «Texto» sin notificar todavía. Si cambia lo que ocupa,
+    /// su caja la sigue en cada lienzo, a la escala que tuviera. Devuelve si lo hizo.
+    pub(super) fn edit_text_silent(&mut self, id: u64, edit: impl FnOnce(&mut String, &mut f32, &mut u32)) -> bool {
+        let Some(source) = self.source_mut(id) else { return false };
+        let before = text_size(&source.kind);
+        if let SourceKind::Text { text, size, rgb } = &mut source.kind {
+            edit(text, size, rgb);
+        }
+        let (Some(before), Some(after)) = (before, text_size(&source.kind)) else { return false };
+        if before == after {
+            return false;
+        }
+        let follow = |w: &mut f32, h: &mut f32| {
+            let scale = (*w / before.0.max(1.)).min(*h / before.1.max(1.));
+            (*w, *h) = ((after.0 * scale).round().max(1.), (after.1 * scale).round().max(1.));
+        };
+        follow(&mut source.w, &mut source.h);
+        if let Some(vertical) = &mut source.vertical {
+            follow(&mut vertical.w, &mut vertical.h);
+        }
+        true
+    }
+
     /// Modifica una cuenta atrás sin notificar todavía (`(cambió, redimensionó)`).
     pub(super) fn edit_countdown_silent(&mut self, id: u64, edit: impl FnOnce(&mut Countdown)) -> (bool, bool) {
         let editing_canvas = self.editing_canvas();
@@ -3464,6 +3487,16 @@ fn relayout_countdown(source: &mut Source, before: &Countdown, after: &Countdown
     true
 }
 
+/// Lo que ocupa una fuente «Texto» a su tamaño de letra. En macOS no se mide
+/// aquí: su caja sólo cambia a mano.
+fn text_size(kind: &SourceKind) -> Option<(f32, f32)> {
+    match kind {
+        #[cfg(not(target_os = "macos"))]
+        SourceKind::Text { text, size, .. } => Some(compositor::text_size(text, *size)),
+        _ => None,
+    }
+}
+
 fn source_icon(kind: &SourceKind) -> Icon {
     match kind {
         SourceKind::Display { .. } => AppIcon::Monitor.icon(),
@@ -3478,6 +3511,7 @@ fn source_icon(kind: &SourceKind) -> Icon {
         SourceKind::ChatFeed(_) => AppIcon::MessagesSquare.icon(),
         SourceKind::Browser(_) => lucide("globe"),
         SourceKind::TwitchAlerts(_) => super::twitch_glyph(),
+        SourceKind::LowerThird(_) => AppIcon::Captions.icon(),
     }
 }
 
@@ -3553,13 +3587,18 @@ impl Dock {
                         weak.update(cx, |m, cx| dialogs::add_source(m, kind, window, cx)).ok();
                     })
                 };
-                menu.item(item(tr("Captura de pantalla", "Screen capture"), AppIcon::Monitor.icon(), dialogs::NewSource::Display))
+                // Los cintillos se dibujan, por ahora, sólo en Windows.
+                let lower_third = cfg!(windows).then(|| item(tr("Cintillo", "Lower third"), AppIcon::Captions.icon(), dialogs::NewSource::LowerThird));
+                let menu = menu.item(item(tr("Captura de pantalla", "Screen capture"), AppIcon::Monitor.icon(), dialogs::NewSource::Display))
                     .item(item(tr("Captura de ventana", "Window capture"), AppIcon::Window.icon(), dialogs::NewSource::Window))
                     .item(item(tr("Cámara", "Camera"), AppIcon::Camera.icon(), dialogs::NewSource::Camera))
                     .separator()
                     .item(item(tr("Imagen", "Image"), AppIcon::Image.icon(), dialogs::NewSource::Image))
                     .item(item(tr("Vídeo", "Video"), AppIcon::Film.icon(), dialogs::NewSource::Video))
-                    .item(item(tr("Texto", "Text"), AppIcon::Type.icon(), dialogs::NewSource::Text))
+                    .item(item(tr("Texto", "Text"), AppIcon::Type.icon(), dialogs::NewSource::Text));
+                lower_third
+                    .into_iter()
+                    .fold(menu, |menu, item| menu.item(item))
                     .item(item("Color", Icon::new(IconName::Palette), dialogs::NewSource::Color))
                     .item(item(tr("Cuenta atrás", "Countdown"), AppIcon::Timer.icon(), dialogs::NewSource::Countdown))
                     .item(item("Chat", AppIcon::MessagesSquare.icon(), dialogs::NewSource::ChatFeed))

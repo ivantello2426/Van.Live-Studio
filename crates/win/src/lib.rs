@@ -12,3 +12,4 @@ pub mod camera;
 pub mod h264;
 pub mod video;
 pub mod sys;
+pub mod text;

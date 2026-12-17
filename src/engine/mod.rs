@@ -26,6 +26,15 @@ pub mod media;
 #[cfg(not(target_os = "macos"))]
 #[path = "win_media.rs"]
 pub mod media;
+#[cfg(not(target_os = "macos"))]
+#[path = "win_lower_third.rs"]
+pub mod lower_third;
+#[cfg(not(target_os = "macos"))]
+#[path = "win_text.rs"]
+pub mod text;
+#[cfg(not(target_os = "macos"))]
+#[path = "win_picture.rs"]
+pub mod picture;
 pub mod output;
 pub mod recorder;
 pub mod rtmp;

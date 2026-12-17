@@ -63,6 +63,8 @@ para Windows con la misma interfaz:
 - **Escuchar (monitor de audio)** (Windows): oye en tu PC el audio de los vídeos que salen en
   directo, como «Monitorizar y emitir» de OBS. El micrófono y el audio del sistema no se repiten, y se
   avisa si el audio del sistema lo captaría dos veces.
+- **Cintillos** (Windows): rótulos con nombre y cargo o cinta de noticias, en 11 diseños animados, con
+  tu logo o tu propia imagen de fondo (PNG o JPG).
 - **Facebook Live** como destino.
 
 ### Correcciones
@@ -93,11 +95,11 @@ escena (cifras del proyecto original; ver su [README](https://github.com/midudev
 
 ## Estado en Windows
 
-Funciona: escenas y fuentes, captura de pantalla y ventana, imágenes, texto, cuentas atrás, vídeo,
-micrófono y audio del sistema, chat en pantalla, multistream, grabación, lienzo vertical, modo
+Funciona: escenas y fuentes, captura de pantalla y ventana, cámara, imágenes, texto, cintillos, cuentas
+atrás, vídeo, micrófono y audio del sistema, chat en pantalla, multistream, grabación, lienzo vertical, modo
 estudio y escucha.
 
-Aún no: cámara, fuentes web (se ven como un recuadro con su nombre), quitar el fondo de la cámara y
+Aún no: fuentes web (se ven como un recuadro con su nombre), quitar el fondo de la cámara y
 uso de GPU en el panel de estado.
 
 ## Compilar

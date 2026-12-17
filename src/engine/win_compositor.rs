@@ -6,23 +6,16 @@
 //! y transiciones entre escenas.
 
 use super::devices::CapturedFrame;
+use super::lower_third::Poses;
+use super::text::{Area, Painter, Surface};
 use crate::config::{
-    Canvas, ChatHighlight, ChatMessage, Countdown, Crop, Effects, Mask, Scene, SourceKind, TransitionKind, TwitchAlert,
+    Canvas, ChatHighlight, ChatMessage, Crop, Effects, Mask, Scene, SourceKind, TransitionKind, TwitchAlert,
 };
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Tamaño estimado de una tarjeta de cuenta atrás (usado por la UI al ajustar tamaño).
-pub fn countdown_size(countdown: &Countdown) -> Option<(f32, f32)> {
-    let texts = countdown.layout_texts();
-    let max_chars = texts.iter().map(|t| t.chars().count()).max().unwrap_or(5).max(1) as f32;
-    let s = countdown.style.size.max(8.0);
-    let pad = if countdown.style.bg_opacity > 0.01 { countdown.style.bg_padding } else { 0.0 };
-    let w = max_chars * s * 0.62 + pad * 2.0;
-    let h = s * 1.2 + pad * 1.6;
-    Some((w.ceil(), h.ceil()))
-}
+pub use super::text::{countdown_size, text_size};
 
 #[derive(Clone)]
 struct CachedImage {
@@ -34,11 +27,12 @@ struct CachedImage {
 
 pub struct WinCompositor {
     images: HashMap<String, Option<CachedImage>>,
+    painter: Painter,
 }
 
 impl Default for WinCompositor {
     fn default() -> Self {
-        Self { images: HashMap::new() }
+        Self { images: HashMap::new(), painter: Painter::default() }
     }
 }
 
@@ -65,6 +59,7 @@ impl WinCompositor {
     }
 
     /// Compone una escena sobre `buf` (BGRA `out_w × out_h`), reutilizando su memoria.
+    /// Sin `poses`, los cintillos visibles salen enteros (sin animar su entrada).
     #[allow(clippy::too_many_arguments)]
     pub fn compose_into(
         &mut self,
@@ -77,6 +72,7 @@ impl WinCompositor {
         chat_messages: &[ChatMessage],
         chat_highlight: Option<&ChatHighlight>,
         twitch_alert: Option<&TwitchAlert>,
+        poses: Option<&Poses>,
     ) -> Option<(f32, f32, f32, f32)> {
         let (out_w, out_h) = (out_size.0.max(2), out_size.1.max(2));
         let needed = out_w as usize * out_h as usize * 4;
@@ -110,13 +106,18 @@ impl WinCompositor {
         }
         let mut chat_rect = None;
 
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now_ms = since_epoch.as_millis() as u64;
 
         for source in &scene.sources {
             let layout = source.layout(canvas);
-            if !layout.visible || source.opacity <= 0.001 {
+            // Un cintillo recién ocultado se sigue pintando mientras sale.
+            let shown = match &source.kind {
+                SourceKind::LowerThird(_) => poses.and_then(|p| p.get(source.id)),
+                _ => None,
+            }
+            .unwrap_or(if layout.visible { 1.0 } else { 0.0 });
+            if shown <= 0.0 || source.opacity <= 0.001 {
                 continue;
             }
             let dst = RectPx {
@@ -125,6 +126,8 @@ impl WinCompositor {
                 w: (layout.w * sx).round().max(1.0) as i32,
                 h: (layout.h * sy).round().max(1.0) as i32,
             };
+
+            let area = Area::new(layout.x * sx, layout.y * sy, layout.w * sx, layout.h * sy);
 
             match &source.kind {
                 SourceKind::Display { .. } | SourceKind::Window { .. } | SourceKind::Video { .. } | SourceKind::Camera { .. } => {
@@ -174,24 +177,15 @@ impl WinCompositor {
                     fill_rounded_rect(buf, (out_w, out_h), dst, *rgb, source.opacity, rad);
                 }
                 SourceKind::Text { text, size, rgb, .. } => {
-                    let scale = ((*size * sy) / 14.0).clamp(1.0, 12.0);
-                    draw_text_block(buf, (out_w, out_h), dst, text, *rgb, scale, source.opacity);
+                    let mut out = Surface { buf, w: out_w as i32, h: out_h as i32, opacity: source.opacity };
+                    self.painter.text_source(&mut out, area, text, *size, *rgb);
                 }
                 SourceKind::Countdown(c) => {
-                    let label = c.display_text(now_unix);
-                    let style = &c.style;
-                    if style.background && style.bg_opacity > 0.01 {
-                        fill_rounded_rect(
-                            buf,
-                            (out_w, out_h),
-                            dst,
-                            style.bg_rgb,
-                            style.bg_opacity * source.opacity,
-                            (style.bg_radius * sx).round() as i32,
-                        );
-                    }
-                    let scale = ((style.size * sy) / 14.0).clamp(1.0, 14.0);
-                    draw_text_centered(buf, (out_w, out_h), dst, &label, style.rgb, scale, source.opacity);
+                    let mut out = Surface { buf, w: out_w as i32, h: out_h as i32, opacity: source.opacity };
+                    self.painter.countdown(&mut out, area, c, &c.display_text(now_ms));
+                }
+                SourceKind::LowerThird(style) => {
+                    self.painter.lower_third(buf, (out_w, out_h), area, style, shown, source.opacity, now_ms);
                 }
                 SourceKind::ChatFeed(feed) => {
                     if feed.bg_opacity > 0.01 {
@@ -310,6 +304,28 @@ impl WinCompositor {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Countdown, Source};
+
+    #[test]
+    fn a_running_countdown_shows_the_time_left() {
+        let size = (640, 360);
+        let frame = |countdown: Countdown| {
+            let mut scene = Scene::new("Prueba");
+            scene.sources.push(Source::new("Cuenta", SourceKind::Countdown(countdown), size));
+            let mut buf = Vec::new();
+            WinCompositor::default().compose_into(&mut buf, &scene, Canvas::Main, size, size, &HashMap::new(), &[], None, None, None);
+            buf
+        };
+        let stopped = Countdown { duration_secs: 600, ..Default::default() };
+        let mut running = stopped.clone();
+        running.start(crate::config::now_ms());
+        assert!(frame(running) == frame(stopped), "recién iniciada marca la duración entera");
     }
 }
 
@@ -494,7 +510,7 @@ fn blit_bgra(
     }
 }
 
-fn rounded_box_sdf(dx: f32, dy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+pub(super) fn rounded_box_sdf(dx: f32, dy: f32, hw: f32, hh: f32, r: f32) -> f32 {
     let qx = dx - (hw - r);
     let qy = dy - (hh - r);
     let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
@@ -502,11 +518,11 @@ fn rounded_box_sdf(dx: f32, dy: f32, hw: f32, hh: f32, r: f32) -> f32 {
     out + inside - r
 }
 
-fn rgb_to_bgr(color: u32) -> [u8; 3] {
+pub(super) fn rgb_to_bgr(color: u32) -> [u8; 3] {
     [(color & 0xFF) as u8, ((color >> 8) & 0xFF) as u8, ((color >> 16) & 0xFF) as u8]
 }
 
-fn blend_pixel(dst: &mut [u8], b: u8, g: u8, r: u8, alpha: u32) {
+pub(super) fn blend_pixel(dst: &mut [u8], b: u8, g: u8, r: u8, alpha: u32) {
     let inv = 255 - alpha;
     dst[0] = ((u32::from(b) * alpha + u32::from(dst[0]) * inv + 127) / 255) as u8;
     dst[1] = ((u32::from(g) * alpha + u32::from(dst[1]) * inv + 127) / 255) as u8;

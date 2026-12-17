@@ -13,6 +13,7 @@ use super::output::{BroadcastOptions, Broadcaster, DestState, Headers, OutputWor
 use super::recorder::Recorder;
 use super::sys::PixelBuffer;
 use super::compositor::WinCompositor;
+use super::lower_third::{Poses, scrolls};
 use super::devices::{CameraCapture, CapturedFrame, FrameCell, WinAudioCapture, WinAudioMonitor, WinCapture};
 use super::media::VideoPlayer;
 use super::video_encoder::WinH264Encoder;
@@ -1181,6 +1182,8 @@ struct RenderState {
     studio_buf: Vec<u8>,
     studio_key: u64,
     studio_size: (u32, u32),
+    /// Entrada y salida de los cintillos en cada lienzo.
+    poses: [Poses; 2],
 }
 
 /// Reduce un cuadro BGRA ya compuesto a `(dst_w, dst_h)` para el preview de GPUI
@@ -1233,11 +1236,12 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
             }
         }
     }
-    // Si hay cuentas atrás activas, recomponemos cada segundo.
-    let has_countdown = scene.sources.iter().any(|s| matches!(s.kind, SourceKind::Countdown(_)));
-    if has_countdown {
-        let sec = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        cap_hash = cap_hash.wrapping_mul(31).wrapping_add(sec);
+    // Una cuenta atrás se recompone justo cuando cambia el segundo que muestra.
+    let now_ms = crate::config::now_ms();
+    for source in scene.sources.iter().chain(studio.iter().flat_map(|s| s.sources.iter())) {
+        if let SourceKind::Countdown(c) = &source.kind {
+            cap_hash = cap_hash.wrapping_mul(31).wrapping_add(c.remaining_secs(now_ms));
+        }
     }
 
     // Avanza la transición activa si existe.
@@ -1289,6 +1293,13 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
             continue;
         }
 
+        // Mientras un cintillo se mueve, cada cuadro es distinto.
+        let key = if state.poses[ci].update(&scene, canvas, Instant::now()) {
+            cap_hash.wrapping_mul(31).wrapping_add(super::sys::now_ns())
+        } else {
+            cap_hash
+        };
+
         let preview_size = *inner.preview_sizes[ci].lock();
         let out_size = if let Some((pipe, _)) = pipeline {
             pipe.encoder.lock().dimensions()
@@ -1299,7 +1310,7 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
         // Si la escena y las capturas no cambiaron desde el cuadro anterior,
         // reutilizamos el búfer ya compuesto sin gastar CPU (0 ms de composición).
         let dirty = transition.is_some()
-            || state.last_key[ci] != cap_hash
+            || state.last_key[ci] != key
             || state.last_size[ci] != out_size
             || state.buffers[ci].len() != out_size.0 as usize * out_size.1 as usize * 4;
 
@@ -1314,6 +1325,7 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
                 &chat_messages,
                 chat_highlight.as_deref(),
                 twitch_alert.as_deref(),
+                Some(&state.poses[ci]),
             );
             if let Some((ref t, progress)) = transition {
                 let _ = comp.compose_into(
@@ -1326,11 +1338,12 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
                     &chat_messages,
                     chat_highlight.as_deref(),
                     twitch_alert.as_deref(),
+                    None,
                 );
                 state.buffers[ci] = WinCompositor::blend_transition(t.kind, &state.from_buf, &state.buffers[ci], progress);
             }
             *inner.chat_rects[ci].lock() = chat_rect;
-            state.last_key[ci] = if transition.is_some() { 0 } else { cap_hash };
+            state.last_key[ci] = if transition.is_some() { 0 } else { key };
             state.last_size[ci] = out_size;
         }
 
@@ -1362,7 +1375,11 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
     // Modo estudio: la escena que se edita, sólo para la vista previa.
     if let Some(studio) = studio.as_ref().filter(|_| preview_canvases.contains(&Canvas::Main)) {
         let size = *inner.preview_sizes[0].lock();
-        let key = cap_hash.wrapping_mul(31).wrapping_add(studio.id);
+        let mut key = cap_hash.wrapping_mul(31).wrapping_add(studio.id);
+        let scrolling = |s: &Source| s.layout(Canvas::Main).visible && matches!(&s.kind, SourceKind::LowerThird(l) if scrolls(l));
+        if studio.sources.iter().any(scrolling) {
+            key = key.wrapping_mul(31).wrapping_add(super::sys::now_ns());
+        }
         if state.studio_key != key || state.studio_size != size || inner.preview_frames[0].lock().is_none() {
             let _ = comp.compose_into(
                 &mut state.studio_buf,
@@ -1374,6 +1391,7 @@ fn render_step(inner: &Inner, video: &VideoSettings, state: &mut RenderState, ti
                 &chat_messages,
                 chat_highlight.as_deref(),
                 twitch_alert.as_deref(),
+                None,
             );
             state.studio_key = key;
             state.studio_size = size;
